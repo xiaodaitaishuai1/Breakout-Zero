@@ -2,5 +2,8 @@
 /.kotlin/
 /.idea/
 /local.properties
+/aiyifan.jks
 **/build/
 *.iml
+/zero.jks
+/app/release

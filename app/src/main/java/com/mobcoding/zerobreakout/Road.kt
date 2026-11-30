@@ -6,6 +6,15 @@ import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
 
+internal val GateStat.color: Int get() = when (this) {
+    GateStat.SQUAD -> mint
+    GateStat.DAMAGE -> 0xffffbd85.toInt()
+    GateStat.FIRE_RATE -> 0xffffdf7c.toInt()
+    GateStat.RANGE -> 0xffa6dcff.toInt()
+    GateStat.SHIELD -> 0xffaebaff.toInt()
+    GateStat.PROJECTILES -> 0xffe6b9ff.toInt()
+}
+
 internal class Road(private val pen: Drawing) {
     private data class Point(val y: Float, val scale: Float) {
         fun x(lane: Float) = 200f + lane * 173f * scale
@@ -74,13 +83,16 @@ internal class Road(private val pen: Drawing) {
         }
         if (run == null) {
             val p = point(height, 28f)
-            gate(c, p, -.54f, Gate(GateOp.ADD, 8))
-            gate(c, p, .54f, Gate(GateOp.MULTIPLY, 2))
-            squad(c, point(height, 0f), sin(ambient * .87f) * .21f, 9, ambient)
+            gate(c, p, -.54f, Gate(GateOp.ADD, 2))
+            gate(c, p, .54f, Gate(GateOp.ADD, 1, GateStat.DAMAGE))
+            squad(c, point(height, 8f), sin(ambient * .87f) * .21f, 1, ambient)
             return
         }
 
         val bossDepth = run.bossAt - run.distance
+        if (run.distance >= run.bossApproachAt && bossDepth >= 0f && run.bossHp > 0) {
+            aimGuide(c, height, bossDepth, run)
+        }
         if (bossDepth in -5f..174f) boss(c, point(height, bossDepth), run)
         for (row in run.rows.asReversed()) {
             val depth = row.at - run.distance
@@ -90,7 +102,7 @@ internal class Road(private val pen: Drawing) {
                 if (target.cleared) continue
                 val lane = target.data.lane
                 when (val item = target.data.item) {
-                    is Gate -> gate(c, p, lane, item)
+                    is Gate -> if (depth > 0f) gate(c, p, lane, item)
                     is Block -> block(c, p, lane, target.hp, item.reward)
                     is Hazard -> hazard(c, p, lane, item.loss)
                 }
@@ -100,21 +112,32 @@ internal class Road(private val pen: Drawing) {
         effects(c, height, run)
     }
 
+    private fun aimGuide(c: Canvas, height: Float, bossDepth: Float, run: Run) {
+        val front = point(height, min(34f + run.rangeBonus, bossDepth))
+        val back = point(height, -4f)
+        val radius = run.mode.bossHitRadius
+        val color = if (run.bossAligned) lime else mint
+        pen.poly(c, (color and 0x00ffffff) or 0x28000000,
+            front.x(-radius), front.y, front.x(radius), front.y, back.x(radius), back.y, back.x(-radius), back.y)
+        pen.line(c, front.x(-radius), front.y, back.x(-radius), back.y, 2f, color)
+        pen.line(c, front.x(radius), front.y, back.x(radius), back.y, 2f, color)
+    }
+
     private fun gate(c: Canvas, p: Point, lane: Float, item: Gate) {
         val s = p.scale
         val x = p.x(lane)
         val left = x - 78 * s
         val right = x + 78 * s
         val y = p.y
-        val positive = item.operation != GateOp.SUBTRACT
-        val color = if (positive) mint else ember
-        val tint = if (positive) 0xc226776f.toInt() else 0xc284463f.toInt()
-        pen.poly(c, if (positive) 0x4462e9cd else 0x44ff9b74,
+        val subtracts = item.operation == GateOp.SUBTRACT
+        val color = if (subtracts) ember else item.stat.color
+        val tint = if (subtracts) 0xeb602e29.toInt() else 0xee17343b.toInt()
+        pen.poly(c, (color and 0x00ffffff) or 0x44000000,
             left, y - 4 * s, right, y - 4 * s, right + 7 * s, y + 13 * s, left - 7 * s, y + 13 * s)
         pen.box(c, left, y - 89 * s, right, y - 5 * s, 6 * s, tint, color)
         pen.line(c, left + 4 * s, y - 6 * s, right - 4 * s, y - 6 * s, 3.2f * s, color)
-        pen.text(c, item.label, x, y - 52 * s, 39 * s, ink, true, true)
-        if (s > .4f) pen.text(c, if (positive) "扩编" else "减员", x, y - 23 * s, 15 * s, color, true, true)
+        pen.text(c, if (subtracts) "减员" else item.stat.label, x, y - 69 * s, 22 * s, color, true, true)
+        pen.text(c, item.label, x, y - 32 * s, 39 * s, ink, true, true)
     }
 
     private fun block(c: Canvas, p: Point, lane: Float, hp: Int, reward: Int) {
@@ -151,7 +174,7 @@ internal class Road(private val pen: Drawing) {
         pen.circle(c, x, y - 4 * s, 24 * s, 0xff50343e.toInt())
         pen.circle(c, x, y - 4 * s, 14 * s, if (run.bossHp > 0) ember else lime)
         pen.box(c, x - 73 * s, y - 71 * s, x + 73 * s, y - 62 * s, 4 * s, 0xff402f35.toInt())
-        pen.box(c, x - 73 * s, y - 71 * s, x + (146f * run.bossHp / run.stage.bossHealth - 73) * s,
+        pen.box(c, x - 73 * s, y - 71 * s, x + (146f * run.bossHp / run.bossMaxHp - 73) * s,
             y - 62 * s, 4 * s, ember)
         pen.text(c, "机械守卫", x, y - 90 * s, 20 * s, ink, true, true)
     }
@@ -187,15 +210,16 @@ internal class Road(private val pen: Drawing) {
                 if (age > .14f) continue
                 val start = (age / .14f).coerceIn(0f, 1f)
                 val end = min(1f, start + .32f)
-                val sx = here.x(run.lane)
+                val sx = here.x(effect.shotFrom)
                 pen.line(c, sx + (x - sx) * start, here.y + (y - here.y) * start,
                     sx + (x - sx) * end, here.y + (y - here.y) * end, 3f, lime)
             } else if (effect.amount != 0) {
                 val opacity = ((1f - age / .9f).coerceIn(0f, 1f) * 255).toInt() shl 24
-                val color = if (effect.kind == EffectKind.DAMAGE) ember else lime
+                val color = if (effect.kind == EffectKind.DAMAGE) ember else effect.stat?.color ?: lime
                 val amount = if (effect.amount >= 0) "+" + effect.amount else effect.amount.toString()
-                pen.text(c, amount, x.coerceIn(34f, 366f), y - 18f - age * 59f,
-                    27f, (color and 0x00ffffff) or opacity, true, true)
+                val label = effect.stat?.let { "${it.label} $amount" } ?: amount
+                pen.text(c, label, x.coerceIn(54f, 346f), y - 18f - age * 59f,
+                    24f, (color and 0x00ffffff) or opacity, true, true)
             }
         }
     }

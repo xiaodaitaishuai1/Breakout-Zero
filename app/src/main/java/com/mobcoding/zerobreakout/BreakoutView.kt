@@ -34,9 +34,10 @@ class BreakoutView(context: Context) : View(context) {
     private val road = Road(pen)
     private val hits = mutableListOf<Hit>()
     private var screen = Screen.HOME
-    private var unlocked = prefs.getInt("unlocked", 0).coerceIn(stages.indices)
-    private var stage = unlocked
-    private var run = Run(stages[stage])
+    private var mode = PlayMode.entries.firstOrNull { it.storageId == prefs.getString("mode", null) }
+        ?: PlayMode.NORMAL
+    private var stage = unlocked(mode)
+    private var run = Run(stages[stage], mode)
     private var haptics = prefs.getBoolean("haptics", true)
     private var resultSaved = false
     private var lastFrame = 0L
@@ -55,7 +56,7 @@ class BreakoutView(context: Context) : View(context) {
 
     init {
         isFocusableInTouchMode = true
-        contentDescription = "零号突围。左右拖动无人机编队，自动射击。"
+        contentDescription = "零号突围。左右拖动无人机编队，穿过数字门强化，自动射击。"
         setOnApplyWindowInsetsListener { _, insets ->
             if (Build.VERSION.SDK_INT >= 28) {
                 safeTop = insets.displayCutout?.safeInsetTop?.toFloat() ?: 0f
@@ -78,9 +79,20 @@ class BreakoutView(context: Context) : View(context) {
         invalidate()
     }
 
-    private fun launch(index: Int) {
+    // Normal reads and writes the original save keys.
+    private fun PlayMode.progressKey(key: String) = if (this == PlayMode.NORMAL) key else "${storageId}_$key"
+
+    private fun unlocked(mode: PlayMode) = prefs.getInt(mode.progressKey("unlocked"), 0).coerceIn(stages.indices)
+
+    private fun selectMode(selected: PlayMode) {
+        mode = selected
+        stage = unlocked(selected)
+        prefs.edit().putString("mode", selected.storageId).apply()
+    }
+
+    private fun launch(index: Int, playMode: PlayMode = mode) {
         stage = index
-        run = Run(stages[index])
+        run = Run(stages[index], playMode)
         aim = 0f
         lastEffect = -1f
         resultSaved = false
@@ -105,9 +117,10 @@ class BreakoutView(context: Context) : View(context) {
             }
             if (run.phase == Phase.WON && !resultSaved) {
                 resultSaved = true
-                unlocked = maxOf(unlocked, min(stage + 1, stages.lastIndex))
-                val best = maxOf(run.squad, prefs.getInt("best_$stage", 0))
-                prefs.edit().putInt("unlocked", unlocked).putInt("best_$stage", best).apply()
+                val next = maxOf(unlocked(run.mode), min(stage + 1, stages.lastIndex))
+                val bestKey = run.mode.progressKey("best_$stage")
+                val best = maxOf(run.squad, prefs.getInt(bestKey, 0))
+                prefs.edit().putInt(run.mode.progressKey("unlocked"), next).putInt(bestKey, best).apply()
             }
         }
         c.save()
@@ -171,6 +184,12 @@ class BreakoutView(context: Context) : View(context) {
     }
 
     override fun onKeyDown(code: Int, event: KeyEvent?): Boolean {
+        if (screen == Screen.HOME && (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT)) {
+            val offset = if (code == KeyEvent.KEYCODE_DPAD_LEFT) -1 else 1
+            val selection = (mode.ordinal + offset).coerceIn(PlayMode.entries.indices)
+            selectMode(PlayMode.entries[selection])
+            return true
+        }
         if (screen == Screen.RUN && run.phase == Phase.RUNNING) {
             if (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT) {
                 steer(aim + if (code == KeyEvent.KEYCODE_DPAD_LEFT) -.54f else .54f)
@@ -179,7 +198,7 @@ class BreakoutView(context: Context) : View(context) {
         }
         if (code == KeyEvent.KEYCODE_ENTER) {
             if (screen == Screen.HOME) {
-                launch(unlocked)
+                launch(unlocked(mode))
                 return true
             }
             if (screen == Screen.RUN && run.phase != Phase.RUNNING) {
@@ -198,8 +217,17 @@ class BreakoutView(context: Context) : View(context) {
         pen.text(c, "左右拖动 · 自动射击", 27f, top + 106, 17f, muted)
         pen.box(c, 27f, top + 133, 78f, top + 136, 0f, lime)
         val end = h - maxOf(safeBottom / scale + 10f, 27f)
-        pen.gradient(c, end - 181, end + 27, 0x00122025, 0xff122025.toInt())
-        button(c, 24f, end - 109, 376f, end - 55, "开始突围", true) { launch(unlocked) }
+        pen.gradient(c, end - 206, end + 27, 0x00122025, 0xff122025.toInt())
+        PlayMode.entries.forEachIndexed { index, option ->
+            val left = 24f + 120f * index
+            val right = left + 112f
+            val selected = option == mode
+            pen.box(c, left, end - 166, right, end - 120, 9f, if (selected) 0xff34463a.toInt() else panel,
+                if (selected) lime else border)
+            pen.text(c, option.label, (left + right) / 2, end - 143, 16f, if (selected) lime else ink, true, true)
+            hits.add(Hit(RectF(left, end - 166, right, end - 120)) { selectMode(option) })
+        }
+        button(c, 24f, end - 109, 376f, end - 55, "开始突围", true) { launch(unlocked(mode)) }
         button(c, 24f, end - 44, 260f, end, "选择关卡") { screen = Screen.LEVELS }
         button(c, 270f, end - 44, 376f, end, if (haptics) "震动开" else "震动关") {
             haptics = !haptics
@@ -212,7 +240,9 @@ class BreakoutView(context: Context) : View(context) {
         val top = maxOf(safeTop / scale + 12, 32f)
         button(c, 24f, top, 115f, top + 46, "返回") { screen = Screen.HOME }
         pen.text(c, "选择关卡", 24f, top + 91, 34f, ink, true)
+        pen.text(c, mode.label, 348f, top + 91, 16f, lime, true, true)
         val height = min(76f, (h - top - 157) / 6)
+        val unlocked = unlocked(mode)
         stages.forEachIndexed { index, item ->
             val y = top + 128 + index * (height + 9f)
             val ready = index <= unlocked
@@ -220,7 +250,7 @@ class BreakoutView(context: Context) : View(context) {
             pen.text(c, (index + 1).toString().padStart(2, '0'), 44f, y + height / 2, 21f,
                 if (ready) lime else muted, true)
             pen.text(c, item.name, 89f, y + height / 2 - 11, 20f, ink, true)
-            val best = prefs.getInt("best_$index", 0)
+            val best = prefs.getInt(mode.progressKey("best_$index"), 0)
             val sub = if (best > 0) "最高保留 $best 台" else if (ready) "可出击" else "完成上一关解锁"
             pen.text(c, sub, 89f, y + height / 2 + 14, 13f, muted)
             if (ready) {
@@ -232,16 +262,23 @@ class BreakoutView(context: Context) : View(context) {
 
     private fun hud(c: Canvas) {
         val top = maxOf(safeTop / scale + 12, 29f)
-        pen.gradient(c, 0f, top + 136, 0xff14232a.toInt(), 0x0014232a)
-        pen.text(c, "关卡 " + (stage + 1) + " / " + stages.size, 21f, top + 9, 12f, lime, true)
+        pen.gradient(c, 0f, top + 158, 0xff14232a.toInt(), 0x0014232a)
+        pen.text(c, "${run.mode.label} · 关卡 ${stage + 1} / ${stages.size}", 21f, top + 9, 12f, lime, true)
         pen.text(c, run.stage.name, 20f, top + 35, 25f, ink, true)
         if (run.phase == Phase.RUNNING) button(c, 331f, top, 377f, top + 44, "Ⅱ") { suspendRun() }
         pen.box(c, 21f, top + 63, 377f, top + 69, 3f, border)
         val progress = if (run.phase == Phase.WON) 1f else (run.distance / run.bossAt).coerceIn(0f, 1f)
         pen.box(c, 21f, top + 63, 21 + 356 * progress, top + 69, 3f, lime)
+        statChip(c, GateStat.SQUAD, run.squad.toString(), 21f, top + 79)
+        statChip(c, GateStat.DAMAGE, run.damage.toString(), 142f, top + 79)
+        statChip(c, GateStat.FIRE_RATE, "${run.fireRate}/秒", 263f, top + 79)
+        statChip(c, GateStat.RANGE, "+${run.rangeBonus}", 21f, top + 109)
+        statChip(c, GateStat.SHIELD, run.shields.toString(), 142f, top + 109)
+        statChip(c, GateStat.PROJECTILES, run.projectiles.toString(), 263f, top + 109)
         val hint = when {
-            run.distance < 33 -> run.stage.description
-            run.distance > run.stage.length - 10 && run.bossHp > 0 -> "对准路中央，击破机械守卫"
+            run.distance >= run.bossApproachAt && run.bossHp > 0 -> "对准高亮中线，击破机械守卫"
+            run.distance < run.rows.first().at && run.mode == PlayMode.PURE -> "穿过人数 +2 的门，再回到路中央"
+            run.distance < run.rows.first().at -> run.stage.description
             else -> null
         }
         if (hint != null) {
@@ -251,10 +288,16 @@ class BreakoutView(context: Context) : View(context) {
         }
     }
 
+    private fun statChip(c: Canvas, stat: GateStat, value: String, x: Float, y: Float) {
+        pen.box(c, x, y, x + 114f, y + 25f, 5f, 0xe6192d35.toInt())
+        pen.text(c, stat.label, x + 8f, y + 12.5f, 13f, stat.color, true)
+        pen.text(c, value, x + 78f, y + 12.5f, 15f, ink, true, true)
+    }
+
     private fun continueAction() = when (run.phase) {
         Phase.PAUSED -> { run.resume(); lastFrame = 0L }
-        Phase.WON -> if (stage == stages.lastIndex) { screen = Screen.LEVELS } else launch(stage + 1)
-        Phase.LOST -> launch(stage)
+        Phase.WON -> if (stage == stages.lastIndex) { screen = Screen.LEVELS } else launch(stage + 1, run.mode)
+        Phase.LOST -> launch(stage, run.mode)
         Phase.RUNNING -> Unit
     }
 
@@ -266,10 +309,15 @@ class BreakoutView(context: Context) : View(context) {
             Phase.WON -> Triple(if (stage == stages.lastIndex) "突围完成" else "成功突围",
                 "保留 " + run.squad + " 台无人机 · 击破 " + run.destroyed + " 个路障",
                 if (stage == stages.lastIndex) "返回关卡" else "下一关")
-            Phase.LOST -> Triple("编队失联", "穿过增益门扩编，终点对准机械守卫", "再试一次")
+            Phase.LOST -> if (run.distance >= run.bossAt) {
+                Triple("守卫未击破", "沿路扩编、强化火力，关底对准中线", "再试一次")
+            } else {
+                Triple("编队失联", "穿过增益门扩编，避开减员门和尖刺", "再试一次")
+            }
             else -> Triple("已暂停", run.stage.name, "继续游戏")
         }
-        pen.text(c, title, 200f, y - 78, 36f, ink, true, true)
+        pen.text(c, run.mode.label, 200f, y - 108, 13f, lime, true, true)
+        pen.text(c, title, 200f, y - 72, 36f, ink, true, true)
         pen.text(c, sub, 200f, y - 27, 15f, muted, false, true)
         button(c, 48f, y + 12, 352f, y + 63, next, true, ::continueAction)
         button(c, 48f, y + 76, 352f, y + 119, "回到首页") { screen = Screen.HOME }

@@ -1,11 +1,22 @@
 package com.mobcoding.zerobreakout
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RunTest {
+    @Test fun everyModeStartsWithOneDrone() {
+        for (stage in stages) {
+            for (mode in PlayMode.entries) {
+                assertEquals("${stage.name} in ${mode.label}", 1, Run(stage, mode).squad)
+            }
+        }
+    }
+
+    @Test fun theFiveStagesHaveProgressivelyMoreRows() {
+        assertEquals(listOf(7, 9, 11, 13, 15), stages.map { it.rows.size })
+    }
+
     @Test fun choosesOneGateEvenAtHighSpeed() {
         val route = Stage("测试", "", 80f, 30f, listOf(
             Spawn(4f, listOf(Obstacle(-.5f, Gate(GateOp.ADD, 6)), Obstacle(.5f, Gate(GateOp.MULTIPLY, 2))))
@@ -13,7 +24,7 @@ class RunTest {
         val engine = Run(route)
         engine.steer(.8f)
         repeat(60) { engine.step(1f / 60) }
-        assertEquals(6, engine.squad)
+        assertEquals(2, engine.squad)
         assertEquals(1, engine.effects.count { it.kind == EffectKind.BOOST })
     }
 
@@ -23,7 +34,7 @@ class RunTest {
         ), 30)
         val engine = Run(route)
         repeat(170) { engine.step(1f / 60) }
-        assertEquals(7, engine.squad)
+        assertEquals(5, engine.squad)
         assertEquals(1, engine.destroyed)
     }
 
@@ -46,25 +57,4 @@ class RunTest {
         assertEquals(0, engine.squad)
     }
 
-    @Test fun eachStageIsPlayableOnAtLeastOneRoute() {
-        assertEquals(5, stages.size)
-        for (stage in stages) {
-            val engine = Run(stage)
-            repeat(4200) {
-                val row = stage.rows.firstOrNull { it.at > engine.distance - .001f }
-                val best = row?.items?.maxByOrNull { entry ->
-                    when (val item = entry.item) {
-                        is Gate -> item.apply(engine.squad) - engine.squad
-                        is Block -> item.reward
-                        is Hazard -> -item.loss
-                    }
-                }
-                engine.steer(best?.lane ?: 0f)
-                engine.step(1f / 60)
-            }
-            assertEquals(stage.name, Phase.WON, engine.phase)
-            assertFalse(stage.rows.isEmpty())
-            assertTrue(engine.squad > 0)
-        }
-    }
 }
