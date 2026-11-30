@@ -6,11 +6,11 @@ import org.junit.Test
 
 class DifficultyTest {
     private val routes = listOf(
-        "LRLLRLR", "RRRLRLLRL", "LRRLRRLLRRR", "RLLRLRRLLRRLL", "LRLRRLRLRRLLRLR",
+        "LLLLRLR", "RLRLRLRLR", "LRLRLLRRLLR", "RLLLRRLLRRRLL", "LLRRLLRLLRRLLLR",
     )
-    private val keyMultiplier = listOf(4, 5, 7, 7, 8)
-    private val smallGain = listOf(6, 8, 10, 12, 14)
-    private val twoMisses = listOf(setOf(2, 6), setOf(7, 8), setOf(8, 10), setOf(8, 12), setOf(13, 14))
+    private val keyUpgrade = listOf(1, 5, 7, 7, 8)
+    private val smallGain = listOf(6, 8, 10, 11, 14)
+    private val twoMisses = listOf(setOf(2, 6), setOf(7, 8), setOf(8, 10), setOf(2, 11), setOf(13, 14))
 
     @Test fun pureNeedsOneBoostAndThenCanFinishWithoutInput() {
         for (fps in frameRates) {
@@ -23,13 +23,13 @@ class DifficultyTest {
         }
     }
 
-    @Test fun normalAllowsASmallMissButNeedsTheKeyMultiplier() {
+    @Test fun normalAllowsASmallMissButNeedsTheKeyUpgrade() {
         for (fps in frameRates) {
             for (index in stages.indices) {
                 val label = "${stages[index].name} at $fps FPS"
                 assertWon(play(index, PlayMode.NORMAL, fps), label)
                 assertWon(play(index, PlayMode.NORMAL, fps, skipped = setOf(smallGain[index])), "$label small miss")
-                assertStoppedAtBoss(play(index, PlayMode.NORMAL, fps, skipped = setOf(keyMultiplier[index])), "$label key miss")
+                assertStoppedAtBoss(play(index, PlayMode.NORMAL, fps, skipped = setOf(keyUpgrade[index])), "$label key miss")
             }
         }
     }
@@ -39,10 +39,26 @@ class DifficultyTest {
             for (index in stages.indices) {
                 val label = "${stages[index].name} at $fps FPS"
                 assertWon(play(index, PlayMode.HARD, fps), label)
-                assertStoppedAtBoss(play(index, PlayMode.HARD, fps, setOf(keyMultiplier[index])), "$label key miss")
+                assertStoppedAtBoss(play(index, PlayMode.HARD, fps, setOf(keyUpgrade[index])), "$label key miss")
                 assertStoppedAtBoss(play(index, PlayMode.HARD, fps, twoMisses[index]), "$label two misses")
                 assertStoppedAtBoss(play(index, PlayMode.HARD, fps, bossLane = .20f), "$label misaligned")
             }
+        }
+    }
+
+    @Test fun authoredRoutesBuildTheFormationGradually() {
+        for (index in stages.indices) {
+            val stage = stages[index]
+            val expansions = stage.rows.flatMap { row -> row.items.map { it.item } }
+                .count { it is Gate && it.stat == GateStat.SQUAD && it.value > 0 || it is Block && it.reinforces }
+            assertTrue(stage.name, expansions <= 5)
+            val squadAfterRow = mutableListOf<Int>()
+            val run = play(index, PlayMode.NORMAL, squadAfterRow = squadAfterRow)
+            assertWon(run, stage.name)
+            assertTrue("${stage.name} $squadAfterRow", squadAfterRow[1] in 1..2)
+            assertTrue("${stage.name} $squadAfterRow", squadAfterRow[(stage.rows.size - 1) / 2] in 3..4)
+            assertTrue("${stage.name} $squadAfterRow", run.squad in 4..6)
+            if (index >= 3) assertTrue(stage.name, run.hasPet)
         }
     }
 
@@ -65,6 +81,7 @@ class DifficultyTest {
         fps: Int = 60,
         skipped: Set<Int> = emptySet(),
         bossLane: Float = 0f,
+        squadAfterRow: MutableList<Int>? = null,
     ): Run {
         val stage = stages[index]
         val run = Run(stage, mode)
@@ -85,6 +102,9 @@ class DifficultyTest {
                 lastLane = lane
             }
             run.step(1f / fps)
+            if (squadAfterRow != null && next >= 0 && run.distance >= stage.rows[next].at) {
+                squadAfterRow.add(run.squad)
+            }
         }
         return run
     }

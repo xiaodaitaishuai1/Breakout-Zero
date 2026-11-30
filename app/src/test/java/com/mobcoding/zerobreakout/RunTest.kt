@@ -19,22 +19,23 @@ class RunTest {
 
     @Test fun choosesOneGateEvenAtHighSpeed() {
         val route = Stage("测试", "", 80f, 30f, listOf(
-            Spawn(4f, listOf(Obstacle(-.5f, Gate(GateOp.ADD, 6)), Obstacle(.5f, Gate(GateOp.MULTIPLY, 2))))
+            Spawn(4f, listOf(Obstacle(-.5f, Gate(1, GateStat.DAMAGE)), Obstacle(.5f, Gate(1))))
         ), 20)
         val engine = Run(route)
         engine.steer(.8f)
         repeat(60) { engine.step(1f / 60) }
         assertEquals(2, engine.squad)
+        assertEquals(1, engine.damage)
         assertEquals(1, engine.effects.count { it.kind == EffectKind.BOOST })
     }
 
     @Test fun holdingOneLaneAutomaticallyDestroysBarricades() {
         val route = Stage("测试", "", 90f, 12f, listOf(
-            Spawn(22f, listOf(Obstacle(0f, Block(9, 4))))
+            Spawn(29f, listOf(Obstacle(0f, Block(9, reinforces = true))))
         ), 30)
         val engine = Run(route)
         repeat(170) { engine.step(1f / 60) }
-        assertEquals(5, engine.squad)
+        assertEquals(2, engine.squad)
         assertEquals(1, engine.destroyed)
     }
 

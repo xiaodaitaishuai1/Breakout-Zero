@@ -13,9 +13,8 @@ import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
-import kotlin.math.abs
 import kotlin.math.min
-import kotlin.math.sin
+import kotlin.random.Random
 
 private const val WIDTH = 400f
 internal val ink = 0xffeef9ee.toInt()
@@ -26,18 +25,23 @@ internal val ember = 0xffff9b74.toInt()
 private val dark = 0xff121f23.toInt()
 private val panel = 0xff192d30.toInt()
 private val border = 0xff3d5b5d.toInt()
-private enum class Screen { HOME, LEVELS, RUN }
+private enum class Screen { HOME, DEFENSE, LEVELS, RUN }
 
 class BreakoutView(context: Context) : View(context) {
     private val prefs = context.getSharedPreferences("breakout", Context.MODE_PRIVATE)
     private val pen = Drawing()
     private val road = Road(pen)
+    private val defenseField = DefenseField(pen)
     private val hits = mutableListOf<Hit>()
     private var screen = Screen.HOME
     private var mode = PlayMode.entries.firstOrNull { it.storageId == prefs.getString("mode", null) }
         ?: PlayMode.NORMAL
     private var stage = unlocked(mode)
     private var run = Run(stages[stage], mode)
+    private var defense = DefenseRun(Random.nextInt())
+    private var defenseBest = prefs.getInt("defense_best_waves", 0)
+    private var defenseKills = prefs.getInt("defense_best_kills", 0)
+    private var selectedUpgrade = 0
     private var haptics = prefs.getBoolean("haptics", true)
     private var resultSaved = false
     private var lastFrame = 0L
@@ -56,7 +60,7 @@ class BreakoutView(context: Context) : View(context) {
 
     init {
         isFocusableInTouchMode = true
-        contentDescription = "零号突围。左右拖动无人机编队，穿过数字门强化，自动射击。"
+        contentDescription = "零号突围。左右拖动无人机，自动射击，守住防线。"
         setOnApplyWindowInsetsListener { _, insets ->
             if (Build.VERSION.SDK_INT >= 28) {
                 safeTop = insets.displayCutout?.safeInsetTop?.toFloat() ?: 0f
@@ -72,7 +76,8 @@ class BreakoutView(context: Context) : View(context) {
     }
 
     fun suspendRun() {
-        run.pause()
+        if (screen == Screen.DEFENSE) defense.pause()
+        if (screen == Screen.RUN) run.pause()
         pointer = MotionEvent.INVALID_POINTER_ID
         tapped = null
         lastFrame = 0L
@@ -101,6 +106,17 @@ class BreakoutView(context: Context) : View(context) {
         requestFocus()
     }
 
+    private fun launchDefense() {
+        defense = DefenseRun(Random.nextInt())
+        pointer = MotionEvent.INVALID_POINTER_ID
+        aim = 0f
+        lastFrame = 0L
+        selectedUpgrade = 0
+        screen = Screen.DEFENSE
+        requestFocus()
+        invalidate()
+    }
+
     override fun onDraw(c: Canvas) {
         super.onDraw(c)
         val now = System.nanoTime()
@@ -109,7 +125,9 @@ class BreakoutView(context: Context) : View(context) {
         ambient += dt
         if (screen == Screen.RUN) {
             run.step(dt)
-            val effect = run.effects.lastOrNull { it.kind != EffectKind.SHOT }
+            val effect = run.effects.lastOrNull {
+                it.kind != EffectKind.HIT && it.kind != EffectKind.BURN && it.kind != EffectKind.PET_MARK
+            }
             if (effect != null && effect.birth > lastEffect) {
                 lastEffect = effect.birth
                 if (haptics) performHapticFeedback(if (effect.kind == EffectKind.DAMAGE)
@@ -123,12 +141,24 @@ class BreakoutView(context: Context) : View(context) {
                 prefs.edit().putInt(run.mode.progressKey("unlocked"), next).putInt(bestKey, best).apply()
             }
         }
+        if (screen == Screen.DEFENSE) advanceDefense(dt)
         c.save()
         c.scale(scale, scale)
         hits.clear()
-        road.draw(c, h, if (screen == Screen.RUN) run else null, ambient, stage)
+        if (screen == Screen.HOME || screen == Screen.DEFENSE) {
+            val active = if (screen == Screen.DEFENSE) defense else null
+            val fieldTop = if (active == null) h * .38f else defenseTop() + 122f
+            val fieldBottom = if (active == null) 153f else safeBottom / scale
+            defenseField.draw(c, h, fieldTop, fieldBottom, active, ambient)
+        } else {
+            road.draw(c, h, if (screen == Screen.RUN) run else null, ambient, stage)
+        }
         when (screen) {
             Screen.HOME -> home(c)
+            Screen.DEFENSE -> {
+                defenseHud(c)
+                if (defense.phase != DefensePhase.RUNNING) defenseOverlay(c)
+            }
             Screen.LEVELS -> levels(c)
             Screen.RUN -> {
                 hud(c)
@@ -141,7 +171,33 @@ class BreakoutView(context: Context) : View(context) {
 
     private fun steer(x: Float) {
         aim = x.coerceIn(-.9f, .9f)
-        run.steer(aim)
+        if (screen == Screen.DEFENSE) defense.steer(aim) else run.steer(aim)
+    }
+
+    private fun canSteer() =
+        screen == Screen.DEFENSE && defense.phase == DefensePhase.RUNNING ||
+            screen == Screen.RUN && run.phase == Phase.RUNNING
+
+    private fun advanceDefense(dt: Float) {
+        val previousPhase = defense.phase
+        val hearts = defense.hearts
+        val lastUpgradeAt = defense.lastUpgradeAt
+        defense.step(dt)
+        if (defense.phase == DefensePhase.CHOOSING && previousPhase != defense.phase) {
+            selectedUpgrade = 0
+            pointer = MotionEvent.INVALID_POINTER_ID
+        }
+        if (haptics && (hearts > defense.hearts || lastUpgradeAt != defense.lastUpgradeAt ||
+                defense.phase == DefensePhase.CHOOSING && previousPhase != defense.phase)) {
+            performHapticFeedback(if (hearts > defense.hearts) HapticFeedbackConstants.LONG_PRESS
+                else HapticFeedbackConstants.KEYBOARD_TAP)
+        }
+        if (defense.wavesCleared > defenseBest || defense.kills > defenseKills &&
+            (defense.phase == DefensePhase.WON || defense.phase == DefensePhase.LOST)) {
+            defenseBest = maxOf(defenseBest, defense.wavesCleared)
+            defenseKills = maxOf(defenseKills, defense.kills)
+            prefs.edit().putInt("defense_best_waves", defenseBest).putInt("defense_best_kills", defenseKills).apply()
+        }
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -150,14 +206,14 @@ class BreakoutView(context: Context) : View(context) {
             MotionEvent.ACTION_DOWN -> {
                 downX = event.x / scale
                 tapped = hits.lastOrNull { it.bounds.contains(downX, event.y / scale) }
-                if (tapped == null && screen == Screen.RUN && run.phase == Phase.RUNNING) {
+                if (tapped == null && canSteer()) {
                     pointer = event.getPointerId(index)
                     draggedFrom = aim
                 }
             }
             MotionEvent.ACTION_MOVE -> {
                 val move = event.findPointerIndex(pointer)
-                if (move >= 0) steer(draggedFrom + (event.getX(move) / scale - downX) / 150f)
+                if (move >= 0 && canSteer()) steer(draggedFrom + (event.getX(move) / scale - downX) / 150f)
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
                 if (event.getPointerId(index) == pointer) pointer = MotionEvent.INVALID_POINTER_ID
@@ -184,21 +240,35 @@ class BreakoutView(context: Context) : View(context) {
     }
 
     override fun onKeyDown(code: Int, event: KeyEvent?): Boolean {
-        if (screen == Screen.HOME && (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT)) {
+        if (screen == Screen.LEVELS && (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT)) {
             val offset = if (code == KeyEvent.KEYCODE_DPAD_LEFT) -1 else 1
             val selection = (mode.ordinal + offset).coerceIn(PlayMode.entries.indices)
             selectMode(PlayMode.entries[selection])
             return true
         }
-        if (screen == Screen.RUN && run.phase == Phase.RUNNING) {
+        if (canSteer()) {
             if (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT) {
                 steer(aim + if (code == KeyEvent.KEYCODE_DPAD_LEFT) -.54f else .54f)
                 return true
             }
         }
+        if (screen == Screen.DEFENSE && defense.phase == DefensePhase.CHOOSING &&
+            (code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN)) {
+            val offset = if (code == KeyEvent.KEYCODE_DPAD_UP) -1 else 1
+            selectedUpgrade = (selectedUpgrade + offset).coerceIn(defense.choices.indices)
+            return true
+        }
         if (code == KeyEvent.KEYCODE_ENTER) {
             if (screen == Screen.HOME) {
-                launch(unlocked(mode))
+                launchDefense()
+                return true
+            }
+            if (screen == Screen.DEFENSE && defense.phase != DefensePhase.RUNNING) {
+                when (defense.phase) {
+                    DefensePhase.CHOOSING -> chooseDefenseUpgrade(defense.choices[selectedUpgrade])
+                    DefensePhase.PAUSED -> resumeDefense()
+                    else -> launchDefense()
+                }
                 return true
             }
             if (screen == Screen.RUN && run.phase != Phase.RUNNING) {
@@ -209,26 +279,109 @@ class BreakoutView(context: Context) : View(context) {
         return super.onKeyDown(code, event)
     }
 
-    private fun home(c: Canvas) {
-        pen.gradient(c, 0f, h * .46f, 0xff102025.toInt(), 0x00102025)
-        val top = maxOf(safeTop / scale + 30, h * .095f)
-        pen.text(c, "ZERO BREAKOUT", 27f, top, 14f, lime, true)
-        pen.text(c, "零号突围", 23f, top + 55, 58f, ink, true)
-        pen.text(c, "左右拖动 · 自动射击", 27f, top + 106, 17f, muted)
-        pen.box(c, 27f, top + 133, 78f, top + 136, 0f, lime)
-        val end = h - maxOf(safeBottom / scale + 10f, 27f)
-        pen.gradient(c, end - 206, end + 27, 0x00122025, 0xff122025.toInt())
-        PlayMode.entries.forEachIndexed { index, option ->
-            val left = 24f + 120f * index
-            val right = left + 112f
-            val selected = option == mode
-            pen.box(c, left, end - 166, right, end - 120, 9f, if (selected) 0xff34463a.toInt() else panel,
-                if (selected) lime else border)
-            pen.text(c, option.label, (left + right) / 2, end - 143, 16f, if (selected) lime else ink, true, true)
-            hits.add(Hit(RectF(left, end - 166, right, end - 120)) { selectMode(option) })
+    private fun defenseTop() = maxOf(safeTop / scale + 10f, 23f)
+
+    private fun defenseHud(c: Canvas) {
+        val top = defenseTop()
+        val time = "${defense.seconds / 60}:${(defense.seconds % 60).toString().padStart(2, '0')}"
+        val wave = if (defense.wave == defense.waveCount) "首领波" else "敌袭"
+        pen.text(c, "$wave  ${defense.wave} / ${defense.waveCount}", 22f, top + 14f, 24f, ink, true)
+        pen.text(c, time, 276f, top + 14f, 17f, muted, true, true)
+        button(c, 332f, top - 3f, 377f, top + 31f, "Ⅱ", action = ::suspendRun)
+        pen.box(c, 22f, top + 35f, 377f, top + 40f, 2.5f, border)
+        if (defense.waveProgress > 0f) {
+            pen.box(c, 22f, top + 35f, 22f + 355f * defense.waveProgress, top + 40f, 2.5f, lime)
         }
-        button(c, 24f, end - 109, 376f, end - 55, "开始突围", true) { launch(unlocked(mode)) }
-        button(c, 24f, end - 44, 260f, end, "选择关卡") { screen = Screen.LEVELS }
+        statChip(c, GateStat.SQUAD, defense.squad.toString(), 21f, top + 49f)
+        statChip(c, GateStat.DAMAGE, defense.damage.toString(), 142f, top + 49f)
+        statChip(c, GateStat.FIRE_RATE, "${defense.rate}/秒", 263f, top + 49f)
+        val upgrades = buildList {
+            if (defense.rangeBonus > 0) add("射程 +${defense.rangeBonus}")
+            if (defense.pierce > 0) add("穿透 ${defense.pierce}")
+            if (defense.burn > 0) add("灼伤 ${defense.burn}")
+            if (defense.armor > 0) add("破甲 ${defense.armor}")
+            if (defense.hasPet) add("侦察犬")
+        }
+        if (upgrades.isNotEmpty()) {
+            pen.text(c, upgrades.joinToString("  ·  "), 23f, top + 94f, 13f, muted, true)
+        }
+        val bottom = h - maxOf(26f, safeBottom / scale + 12f)
+        pen.text(c, "防线", 23f, bottom, 15f, ink, true)
+        for (index in 0 until DEFENSE_MAX_HEARTS) {
+            pen.heart(c, 84f + index * 22f, bottom,
+                if (index < defense.hearts) 0xffff8f9d.toInt() else 0xff4c5860.toInt())
+        }
+        pen.text(c, "击破 ${defense.kills}", 308f, bottom, 14f, muted, true)
+        val upgrade = defense.lastUpgrade
+        val hint = when {
+            upgrade != null && defense.tick - defense.lastUpgradeAt < 2 * TICKS_PER_SECOND -> "已获得 ${upgrade.title}"
+            defense.seconds < 4 -> "左右拖动 · 自动射击"
+            defense.seconds < 10 -> "射击蓝色强化牌，打满进度获得强化"
+            else -> null
+        }
+        if (hint != null) pen.text(c, hint, 200f, bottom - 31f, 14f, supplyColor, true, true)
+    }
+
+    private fun resumeDefense() {
+        defense.resume()
+        lastFrame = 0L
+    }
+
+    private fun chooseDefenseUpgrade(upgrade: DefenseUpgrade) {
+        if (defense.choose(upgrade)) {
+            lastFrame = 0L
+            if (haptics) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+        }
+    }
+
+    private fun defenseOverlay(c: Canvas) {
+        hits.clear()
+        pen.box(c, 0f, 0f, WIDTH, h, 0f, 0xb909141c.toInt())
+        val y = h * .5f
+        if (defense.phase == DefensePhase.CHOOSING) {
+            pen.box(c, 22f, y - 159f, 378f, y + 161f, 16f, panel, treasureColor)
+            pen.text(c, "精英宝箱", 200f, y - 124f, 28f, treasureColor, true, true)
+            pen.text(c, "选一项强化，继续守线", 200f, y - 90f, 15f, muted, center = true)
+            defense.choices.forEachIndexed { index, upgrade ->
+                val top = y - 67f + index * 70f
+                val selected = selectedUpgrade == index
+                pen.box(c, 39f, top, 361f, top + 61f, 8f, if (selected) 0xff35463c.toInt() else dark,
+                    if (selected) lime else border)
+                pen.text(c, upgrade.title, 55f, top + 18f, 17f, ink, true)
+                pen.text(c, upgrade.detail, 55f, top + 42f, 13f, muted)
+                hits.add(Hit(RectF(39f, top, 361f, top + 61f)) { chooseDefenseUpgrade(upgrade) })
+            }
+            return
+        }
+        val paused = defense.phase == DefensePhase.PAUSED
+        val title = when (defense.phase) {
+            DefensePhase.WON -> "防线守住了"
+            DefensePhase.LOST -> "防线失守"
+            else -> "守线已暂停"
+        }
+        pen.box(c, 24f, y - 124f, 376f, y + 129f, 16f, panel, border)
+        pen.text(c, title, 200f, y - 78f, 34f, ink, true, true)
+        val recap = if (paused) "第 ${defense.wave} 波 · 剩余 ${defense.hearts} 颗心"
+            else "守住 ${defense.wavesCleared} 波 · 击破 ${defense.kills}"
+        pen.text(c, recap, 200f, y - 32f, 15f, muted, center = true)
+        button(c, 48f, y - 1f, 352f, y + 52f, if (paused) "继续守线" else "再来一局", true) {
+            if (paused) resumeDefense() else launchDefense()
+        }
+        button(c, 48f, y + 65f, 352f, y + 107f, "回到首页") { screen = Screen.HOME }
+    }
+
+    private fun home(c: Canvas) {
+        val top = maxOf(safeTop / scale + 40, h * .10f)
+        pen.text(c, "零号突围", 25f, top + 34, 55f, ink, true)
+        pen.text(c, "守线肉鸽", 28f, top + 81, 21f, lime, true)
+        pen.text(c, "自动射击 · 守住 8 波 · 局内随机强化", 28f, top + 113, 15f, muted)
+        val end = h - maxOf(safeBottom / scale + 10f, 27f)
+        pen.gradient(c, end - 174, end + 27, 0x00122025, 0xff122025.toInt())
+        if (defenseBest > 0 || defenseKills > 0) {
+            pen.text(c, "最佳守住 $defenseBest 波 · 最多击破 $defenseKills", 200f, end - 130, 14f, muted, true, true)
+        }
+        button(c, 24f, end - 109, 376f, end - 55, "开始守线", true, ::launchDefense)
+        button(c, 24f, end - 44, 260f, end, "经典关卡") { screen = Screen.LEVELS }
         button(c, 270f, end - 44, 376f, end, if (haptics) "震动开" else "震动关") {
             haptics = !haptics
             prefs.edit().putBoolean("haptics", haptics).apply()
@@ -239,12 +392,17 @@ class BreakoutView(context: Context) : View(context) {
         pen.box(c, 0f, 0f, WIDTH, h, 0f, 0xe9112023.toInt())
         val top = maxOf(safeTop / scale + 12, 32f)
         button(c, 24f, top, 115f, top + 46, "返回") { screen = Screen.HOME }
-        pen.text(c, "选择关卡", 24f, top + 91, 34f, ink, true)
-        pen.text(c, mode.label, 348f, top + 91, 16f, lime, true, true)
-        val height = min(76f, (h - top - 157) / 6)
+        pen.text(c, "经典关卡", 24f, top + 83, 30f, ink, true)
+        PlayMode.entries.forEachIndexed { index, option ->
+            val left = 24f + 119f * index
+            button(c, left, top + 111f, left + 113f, top + 149f, option.label, option == mode) {
+                selectMode(option)
+            }
+        }
+        val height = min(76f, (h - top - 216) / 5)
         val unlocked = unlocked(mode)
         stages.forEachIndexed { index, item ->
-            val y = top + 128 + index * (height + 9f)
+            val y = top + 167 + index * (height + 9f)
             val ready = index <= unlocked
             pen.box(c, 24f, y, 376f, y + height, 11f, panel, border)
             pen.text(c, (index + 1).toString().padStart(2, '0'), 44f, y + height / 2, 21f,
@@ -262,7 +420,7 @@ class BreakoutView(context: Context) : View(context) {
 
     private fun hud(c: Canvas) {
         val top = maxOf(safeTop / scale + 12, 29f)
-        pen.gradient(c, 0f, top + 158, 0xff14232a.toInt(), 0x0014232a)
+        pen.gradient(c, 0f, top + 188, 0xff14232a.toInt(), 0x0014232a)
         pen.text(c, "${run.mode.label} · 关卡 ${stage + 1} / ${stages.size}", 21f, top + 9, 12f, lime, true)
         pen.text(c, run.stage.name, 20f, top + 35, 25f, ink, true)
         if (run.phase == Phase.RUNNING) button(c, 331f, top, 377f, top + 44, "Ⅱ") { suspendRun() }
@@ -274,10 +432,16 @@ class BreakoutView(context: Context) : View(context) {
         statChip(c, GateStat.FIRE_RATE, "${run.fireRate}/秒", 263f, top + 79)
         statChip(c, GateStat.RANGE, "+${run.rangeBonus}", 21f, top + 109)
         statChip(c, GateStat.SHIELD, run.shields.toString(), 142f, top + 109)
-        statChip(c, GateStat.PROJECTILES, run.projectiles.toString(), 263f, top + 109)
+        statChip(c, GateStat.PIERCE, "+${run.pierce}", 263f, top + 109)
+        statChip(c, GateStat.BURN, run.burn.toString(), 21f, top + 139)
+        statChip(c, GateStat.ARMOR, run.armor.toString(), 142f, top + 139)
+        if (run.hasPet) {
+            pen.box(c, 263f, top + 139, 377f, top + 164, 5f, 0xe6192d35.toInt(), rescueColor)
+            pen.text(c, "侦察犬已救援", 320f, top + 151.5f, 13f, rescueColor, true, true)
+        }
         val hint = when {
             run.distance >= run.bossApproachAt && run.bossHp > 0 -> "对准高亮中线，击破机械守卫"
-            run.distance < run.rows.first().at && run.mode == PlayMode.PURE -> "穿过人数 +2 的门，再回到路中央"
+            run.distance < run.rows.first().at && run.mode == PlayMode.PURE -> "穿过人数 +1 的门，再回到路中央"
             run.distance < run.rows.first().at -> run.stage.description
             else -> null
         }
@@ -291,7 +455,7 @@ class BreakoutView(context: Context) : View(context) {
     private fun statChip(c: Canvas, stat: GateStat, value: String, x: Float, y: Float) {
         pen.box(c, x, y, x + 114f, y + 25f, 5f, 0xe6192d35.toInt())
         pen.text(c, stat.label, x + 8f, y + 12.5f, 13f, stat.color, true)
-        pen.text(c, value, x + 78f, y + 12.5f, 15f, ink, true, true)
+        pen.text(c, value, x + 89f, y + 12.5f, 15f, ink, true, true)
     }
 
     private fun continueAction() = when (run.phase) {
@@ -384,5 +548,15 @@ internal class Drawing {
     fun circle(c: Canvas, x: Float, y: Float, radius: Float, color: Int) {
         paint.color = color
         c.drawCircle(x, y, radius, paint)
+    }
+
+    fun heart(c: Canvas, x: Float, y: Float, color: Int) {
+        path.rewind()
+        path.moveTo(x, y + 7f)
+        path.cubicTo(x - 17f, y - 3f, x - 5f, y - 12f, x, y - 5f)
+        path.cubicTo(x + 5f, y - 12f, x + 17f, y - 3f, x, y + 7f)
+        path.close()
+        paint.color = color
+        c.drawPath(path, paint)
     }
 }
