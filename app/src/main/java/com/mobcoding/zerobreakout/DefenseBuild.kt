@@ -6,21 +6,23 @@ internal const val DEFENSE_POINT = 100
 internal const val DEFENSE_MAX_HEARTS = 8
 private const val MAX_SKILL_LEVEL = 3
 
-internal enum class DefenseGate(val label: String, val cap: Int) {
-    DAMAGE("伤害", 200),
-    DRONE("机器人", 100),
+internal enum class DefenseGate(val label: String, val cap: Int, val baseRequiredDamage: Int) {
+    DAMAGE("伤害", 200, 20),
+    DRONE("机器人", 100, 10),
 }
 
 internal fun formatDefensePoints(value: Int): String =
     "${value / DEFENSE_POINT}.${(value % DEFENSE_POINT).toString().padStart(2, '0')}"
 
-internal class DefenseGateCharge(val kind: DefenseGate) {
-    // Ten hundredths of incoming damage add one hundredth of reward.
+internal class DefenseGateCharge(val kind: DefenseGate, requiredDamage: Int = kind.baseRequiredDamage) {
+    private val maxHp = requiredDamage * DEFENSE_POINT
     private var damageReceived = 0
-    val reward: Int get() = damageReceived / 10
+    val hp: Int get() = maxHp - damageReceived
+    val progress: Float get() = damageReceived.toFloat() / maxHp
+    val reward: Int get() = damageReceived * kind.cap / maxHp
 
     fun hit(damage: Int) {
-        damageReceived = (damageReceived + damage).coerceAtMost(kind.cap * 10)
+        damageReceived += damage.coerceAtMost(hp)
     }
 }
 

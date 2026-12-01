@@ -64,18 +64,23 @@ internal class DefenseField(private val pen: Drawing) {
             pen.line(c, x(bullet.laneAt(tailDepth)), y(tailDepth), headX, head, 2.7f, color)
             pen.circle(c, headX, head, 1.6f, ink)
         }
-        for (broken in run.breaks) {
+        for (index in maxOf(0, run.breaks.size - 18) until run.breaks.size) {
+            val broken = run.breaks[index]
             val progress = (run.tick - broken.tick) / DEFENSE_EFFECT_TICKS.toFloat()
             val color = faded(enemyColor(broken.enemy), 1f - progress)
             val x = x(broken.lane)
             val y = y(broken.depth)
-            for (index in 0 until 5) {
-                val angle = index * 1.257f + broken.tick % 7
+            val big = broken.enemy.commander
+            val sparks = if (big) 8 else 5
+            val radius = 7f + progress * if (big) 42f else 23f
+            pen.ring(c, x, y, radius, radius, if (big) 3f else 1.6f, color)
+            for (spark in 0 until sparks) {
+                val angle = spark * (6.2832f / sparks) + broken.tick % 7
                 val dx = cos(angle)
                 val dy = sin(angle)
-                val distance = 5f + progress * 20f
+                val distance = radius + 2f
                 pen.line(c, x + dx * distance, y + dy * distance,
-                    x + dx * (distance + 5f), y + dy * (distance + 5f), 2.4f, color)
+                    x + dx * (distance + 6f), y + dy * (distance + 6f), 2.4f, color)
             }
         }
         for (target in run.targets.asReversed()) {
@@ -114,6 +119,15 @@ internal class DefenseField(private val pen: Drawing) {
             val damage = if (impact.damage % DEFENSE_POINT == 0) (impact.damage / DEFENSE_POINT).toString()
                 else formatDefensePoints(impact.damage)
             pen.text(c, damage, x, y, 13f, faded(color, (1f - age) * .9f), true, true)
+        }
+        if (run.combo >= 3) {
+            val elapsed = run.tick - run.lastKillAt
+            val color = if (run.combo >= 10) treasureColor else lime
+            val top = line - 61f
+            pen.box(c, 282f, top, 376f, top + 30f, 6f, 0xe61b302b.toInt(), color)
+            pen.text(c, "${run.combo} 连击", 329f, top + 14f, 16f, color, true, true)
+            val remaining = 1f - elapsed.toFloat() / DEFENSE_COMBO_TICKS
+            pen.line(c, 290f, top + 26f, 290f + 78f * remaining, top + 26f, 2f, color)
         }
         repeat(run.squad) { index ->
             drone(c, x(droneLane(run.lane, index, run.squad)), line + 13f, if (index == 0) lime else mint)
@@ -194,12 +208,13 @@ internal class DefenseField(private val pen: Drawing) {
 
     private fun gate(c: Canvas, x: Float, y: Float, charge: DefenseGateCharge) {
         val halfWidth = DEFENSE_GATE_RADIUS * DEFENSE_LANE_SCALE
-        pen.box(c, x - halfWidth, y - 15f, x + halfWidth, y + 15f, 5f, 0xff234a58.toInt(), supplyColor)
-        pen.text(c, "${charge.kind.label} +${formatDefensePoints(charge.reward)}", x, y - 2f, 11f, supplyColor, true, true)
+        pen.box(c, x - halfWidth, y - 19f, x + halfWidth, y + 19f, 5f, 0xff234a58.toInt(), supplyColor)
+        pen.text(c, "${charge.kind.label} +${formatDefensePoints(charge.reward)}", x, y - 8f, 11f, supplyColor, true, true)
+        pen.text(c, "血量 ${formatDefensePoints(charge.hp)}", x, y + 5f, 9f, ink, center = true)
         val width = halfWidth - 5f
-        val progress = charge.reward.toFloat() / charge.kind.cap
-        pen.box(c, x - width, y + 7f, x + width, y + 10f, 1.5f, fieldEdge)
-        if (progress > 0f) pen.box(c, x - width, y + 7f, x - width + 2f * width * progress, y + 10f, 1.5f, supplyColor)
+        val progress = charge.progress
+        pen.box(c, x - width, y + 12f, x + width, y + 15f, 1.5f, fieldEdge)
+        if (progress > 0f) pen.box(c, x - width, y + 12f, x - width + 2f * width * progress, y + 15f, 1.5f, supplyColor)
     }
 
     private fun enemy(c: Canvas, x: Float, y: Float, target: DefenseTarget, tick: Int) {
@@ -226,6 +241,7 @@ internal class DefenseField(private val pen: Drawing) {
 
     private fun enemyColor(kind: DefenseEnemy): Int = when (kind) {
         DefenseEnemy.SCOUT -> ember
+        DefenseEnemy.SWARM -> 0xffffcf89.toInt()
         DefenseEnemy.RUNNER -> runnerColor
         DefenseEnemy.ARMORED -> 0xffb7a5fb.toInt()
         DefenseEnemy.SHOOTER -> defenseThreatColor

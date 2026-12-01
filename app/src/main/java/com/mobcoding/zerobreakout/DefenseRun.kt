@@ -6,6 +6,7 @@ import kotlin.random.Random
 
 internal const val DEFENSE_WARNING_TICKS = 84
 internal const val DEFENSE_EFFECT_TICKS = 24
+internal const val DEFENSE_COMBO_TICKS = 144
 internal const val DEFENSE_REMOTE_HIT_RADIUS = .13f
 private const val DEFENSE_AIM_CORRECTION = 400f * .06f / DEFENSE_LANE_SCALE
 private const val DEFENSE_ATTACK_DEPTH = 58f
@@ -21,11 +22,10 @@ internal class DefenseTarget(
     val lane: Float,
     hp: Int = 1,
     val enemy: DefenseEnemy? = null,
-    gateKind: DefenseGate? = null,
+    val gate: DefenseGateCharge? = null,
 ) {
     val maxHp = hp * DEFENSE_POINT
     val combat = CombatTarget(maxHp, DEFENSE_POINT)
-    val gate = gateKind?.let(::DefenseGateCharge)
     val radius: Float get() = enemy?.radius ?: DEFENSE_GATE_RADIUS
     var x = lane
         private set
@@ -74,7 +74,8 @@ internal class DefenseTarget(
             attackReadyAt = tick + DEFENSE_ATTACK_COOLDOWN
             return DefenseBolt(x, depth, aimed.lane)
         }
-        if (tick >= attackReadyAt && depth <= DEFENSE_ATTACK_DEPTH) {
+        val attackDepth = if (enemy == DefenseEnemy.BOSS) 80f else DEFENSE_ATTACK_DEPTH
+        if (tick >= attackReadyAt && depth <= attackDepth) {
             warning = DefenseWarning(playerLane, tick + DEFENSE_WARNING_TICKS)
         }
         return null
@@ -164,12 +165,17 @@ internal class DefenseRun(
         private set
     var kills = 0
         private set
+    var lastKillAt = 0
+        private set
+    private var killStreak = 0
+    val combo: Int get() = if (tick - lastKillAt < DEFENSE_COMBO_TICKS) killStreak else 0
     var lastUpgrade: String? = null
         private set
     var lastUpgradeAt = 0
         private set
     var choices: List<DefenseReward> = emptyList()
         private set
+    val choosingWaveReward: Boolean get() = phase == DefensePhase.CHOOSING && wavesCleared == wave
 
     private var waveStartedAt = 0
     private var nextEnemy = 0
@@ -191,11 +197,19 @@ internal class DefenseRun(
 
     fun choose(reward: DefenseReward): Boolean {
         if (phase != DefensePhase.CHOOSING || reward !in choices) return false
+        val startNextWave = choosingWaveReward
         build.apply(reward)
         if (reward.upgrade == DefenseUpgrade.PET) petLane = lane
         showUpgrade(reward.title)
         choices = emptyList()
         phase = DefensePhase.RUNNING
+        if (startNextWave) {
+            wave++
+            waveStartedAt = tick
+            nextEnemy = 0
+            nextGate = 0
+            spawnDueTargets()
+        }
         return true
     }
 
@@ -210,13 +224,6 @@ internal class DefenseRun(
 
     private fun advanceTick() {
         tick++
-        if (wave < waveCount && tick - waveStartedAt >= WAVE_SECONDS * TICKS_PER_SECOND) {
-            wavesCleared = wave
-            wave++
-            waveStartedAt = tick
-            nextEnemy = 0
-            nextGate = 0
-        }
         spawnDueTargets()
         lane += (aim - lane) * (34f / TICKS_PER_SECOND)
         if (hasPet) petLane += (lane - petLane) * (9f / TICKS_PER_SECOND)
@@ -245,14 +252,16 @@ internal class DefenseRun(
         resolveDefenseLine()
         advanceEnemyAttacks()
         if (phase == DefensePhase.LOST) return
+        if (wave < waveCount && tick - waveStartedAt >= WAVE_SECONDS * TICKS_PER_SECOND) {
+            wavesCleared = wave
+            offerRewards()
+            return
+        }
         val chest = waitingChests.firstOrNull()
         if (chest != null && chest.opensAt <= tick) {
             waitingChests.removeFirst()
-            choices = build.offer(random)
-            if (choices.isNotEmpty()) {
-                phase = DefensePhase.CHOOSING
-                return
-            }
+            offerRewards()
+            return
         }
 
         volleyProgress += rate
@@ -264,6 +273,11 @@ internal class DefenseRun(
                     burn, armor, pierce, aimSlope(muzzleLane))
             }
         }
+    }
+
+    private fun offerRewards() {
+        choices = build.offer(random)
+        phase = DefensePhase.CHOOSING
     }
 
     private fun aimSlope(muzzleLane: Float): Float {
@@ -291,7 +305,7 @@ internal class DefenseRun(
         }
         while (nextGate < spec.gates.size && spec.gates[nextGate].second * TICKS_PER_SECOND <= elapsed) {
             val spawn = spec.gates[nextGate++]
-            activeTargets += DefenseTarget(spawn.lane, gateKind = spawn.gate)
+            activeTargets += DefenseTarget(spawn.lane, gate = DefenseGateCharge(spawn.gate, spawn.requiredDamage))
         }
     }
 
@@ -320,6 +334,10 @@ internal class DefenseRun(
                 val gate = target.gate
                 if (gate != null) {
                     gate.hit(bullet.damage)
+                    if (gate.hp == 0) {
+                        collectGate(gate)
+                        activeTargets.remove(target)
+                    }
                     continue
                 }
                 val mark = hasPet && tick >= petReadyAt
@@ -411,7 +429,8 @@ internal class DefenseRun(
             }
         }
         for (target in activeTargets) {
-            if (target.enemy == DefenseEnemy.SHOOTER || target.enemy == DefenseEnemy.MINIBOSS) {
+            if (target.enemy == DefenseEnemy.SHOOTER || target.enemy == DefenseEnemy.MINIBOSS ||
+                target.enemy == DefenseEnemy.BOSS) {
                 target.attack(tick, lane)?.let { activeBolts += it }
             }
         }
@@ -426,9 +445,8 @@ internal class DefenseRun(
                     val gate = target.gate
                     if (gate == null) {
                         build.loseHearts(target.enemy?.leaks ?: 0)
-                    } else if (gate.reward > 0) {
-                        build.collectGate(gate.kind, gate.reward)
-                        showUpgrade("${gate.kind.label} +${formatDefensePoints(gate.reward)}")
+                    } else {
+                        collectGate(gate)
                     }
                     true
                 }
@@ -437,9 +455,18 @@ internal class DefenseRun(
         if (hearts == 0) phase = DefensePhase.LOST
     }
 
+    private fun collectGate(gate: DefenseGateCharge) {
+        val reward = gate.reward
+        if (reward == 0) return
+        build.collectGate(gate.kind, reward)
+        showUpgrade("${gate.kind.label} +${formatDefensePoints(reward)}")
+    }
+
     private fun defeat(target: DefenseTarget) {
         val enemy = target.enemy ?: return
         kills++
+        killStreak = combo + 1
+        lastKillAt = tick
         activeBreaks += DefenseBreak(target.x, target.depth, tick, enemy)
         when (enemy) {
             DefenseEnemy.ELITE, DefenseEnemy.MINIBOSS -> waitingChests.add(DefenseChest(target.x, target.depth, tick + 84))

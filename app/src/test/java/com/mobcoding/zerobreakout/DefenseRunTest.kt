@@ -19,7 +19,7 @@ class DefenseRunTest {
     }
     @Test fun densityScalesTheRegularEnemyCountAcrossEveryStage() {
         for (stage in DefenseStage.entries) {
-            for (density in listOf(100, 200, 400)) {
+            for (density in listOf(100, 200, 400, 1000)) {
                 val waves = defenseWaves(7, stage, density)
                 assertEquals(8, waves.size)
                 assertEquals(listOf(18, 24, 24, 30, 36, 42, 48, 48).map { it * density / 100 },
@@ -34,6 +34,70 @@ class DefenseRunTest {
         }
     }
 
+    @Test fun highDensitySpawnsWideRowsTogetherInEveryWave() {
+        for (stage in DefenseStage.entries) {
+            for (density in listOf(400, 1000)) {
+                for (wave in defenseWaves(7, stage, density)) {
+                    val openingRow = wave.enemies.filter {
+                        !it.enemy.commander && it.atTick < TICKS_PER_SECOND / 5
+                    }
+                    assertTrue(openingRow.size >= 9)
+                    assertTrue(openingRow.minOf { it.lane } < -.8f)
+                    assertTrue(openingRow.maxOf { it.lane } > .8f)
+                    assertTrue(openingRow.zipWithNext().any { (left, right) -> left.atTick != right.atTick })
+                }
+            }
+        }
+    }
+
+    @Test fun ordinaryEnemyHealthIncreasesByMoreOnEachWave() {
+        for (stage in DefenseStage.entries) {
+            val hp = defenseWaves(7, stage, 200).map { wave ->
+                wave.enemies.first { it.enemy == DefenseEnemy.SCOUT }.hp
+            }
+            val increases = hp.zipWithNext { before, after -> after - before }
+            assertTrue(increases.first() > 0)
+            assertTrue(increases.zipWithNext().all { (before, after) -> after > before })
+            assertTrue(hp.last() >= 100)
+        }
+    }
+
+    @Test fun rapidlyDestroyedEnemiesBuildAComboThatExpiresAfterADrySpell() {
+        val run = DefenseRun(1, waves = listOf(DefenseWave(
+            List(3) { DefenseSpawn(0, DefenseEnemy.SCOUT, 0f, 1) },
+        )))
+        advance(run, 1.7f)
+        assertEquals(3, run.kills)
+        assertEquals(3, run.combo)
+        run.pause()
+        advance(run, 3f)
+        assertEquals(3, run.combo)
+        run.resume()
+        advance(run, 2f)
+        assertEquals(0, run.combo)
+    }
+
+    @Test fun waveCompletionPausesForOneChoiceBeforeTheNextWaveSpawns() {
+        val nextWave = DefenseWave(listOf(DefenseSpawn(0, DefenseEnemy.SCOUT, .8f, 5)))
+        val run = DefenseRun(5, waves = listOf(DefenseWave(emptyList()), nextWave))
+        advance(run, 21f)
+        assertEquals(DefensePhase.CHOOSING, run.phase)
+        assertEquals(1, run.wave)
+        assertEquals(1, run.wavesCleared)
+        assertEquals(20, run.seconds)
+        assertEquals(3, run.choices.map { it.upgrade }.distinct().size)
+        assertTrue(run.targets.isEmpty())
+        val options = run.choices
+        advance(run, 2f)
+        assertEquals(20, run.seconds)
+        assertEquals(options, run.choices)
+        assertTrue(run.choose(options.first()))
+        assertFalse(run.choose(options.first()))
+        assertEquals(2, run.wave)
+        assertEquals(20, run.seconds)
+        assertEquals(1, run.targets.size)
+    }
+
     @Test fun fractionalGateChargeKeepsPrecisionUntilPayout() {
         val gate = DefenseGateCharge(DefenseGate.DAMAGE)
         assertEquals(0, gate.reward)
@@ -43,6 +107,22 @@ class DefenseRunTest {
         assertEquals(90, gate.reward)
         repeat(120) { gate.hit(180) }
         assertEquals(200, gate.reward)
+    }
+
+    @Test fun laterGatesRequireMoreDamageButKeepTheirRewardCap() {
+        for (kind in DefenseGate.entries) {
+            val gates = defenseWaves(7, DefenseStage.OUTPOST, 200).map { wave ->
+                wave.gates.single { it.gate == kind }
+            }
+            assertTrue(gates.zipWithNext().all { (before, after) -> after.requiredDamage > before.requiredDamage })
+            val gate = DefenseGateCharge(kind, gates.last().requiredDamage)
+            gate.hit(kind.baseRequiredDamage * DEFENSE_POINT)
+            assertTrue(gate.hp > 0)
+            assertTrue(gate.reward in 1 until kind.cap)
+            gate.hit(gate.hp)
+            assertEquals(0, gate.hp)
+            assertEquals(kind.cap, gate.reward)
+        }
     }
 
     @Test fun fractionalDroneCreditCarriesAcrossGates() {
@@ -59,7 +139,7 @@ class DefenseRunTest {
         assertEquals(100, defenseDensity(-25))
         assertEquals(200, defenseDensity(DEFENSE_DEFAULT_DENSITY))
         assertEquals(225, defenseDensity(218))
-        assertEquals(400, defenseDensity(999))
+        assertEquals(1000, defenseDensity(1200))
         assertEquals(1, DefenseStage.OUTPOST.unlockAfterWin(0))
         assertEquals(2, DefenseStage.JUNCTION.unlockAfterWin(1))
         assertEquals(2, DefenseStage.FOUNDRY.unlockAfterWin(2))
@@ -88,7 +168,12 @@ class DefenseRunTest {
             val boss = DefenseSpawn(0, DefenseEnemy.BOSS, 0f, 1000)
             val waves = List(7) { DefenseWave(emptyList()) } + DefenseWave(listOf(boss))
             val run = DefenseRun(seed = 1, waves = waves)
-            advance(run, 140f, fps)
+            repeat(7) {
+                advance(run, 20f, fps)
+                assertTrue(run.choosingWaveReward)
+                assertTrue(run.choose(run.choices.first { it.upgrade != DefenseUpgrade.DAMAGE &&
+                    it.upgrade != DefenseUpgrade.DRONE && it.upgrade != DefenseUpgrade.RATE }))
+            }
             assertEquals(8, run.wave)
             assertEquals(DefenseEnemy.BOSS, run.targets.single().enemy)
             assertEquals(40, run.secondsLeft)
@@ -337,23 +422,42 @@ class DefenseRunTest {
         assertEquals(DefensePhase.LOST, run.phase)
     }
 
-    @Test fun aGatePaysOnceAtTheLine() {
+    @Test fun aPartiallyChargedGatePaysOnceAtTheLine() {
         val build = DefenseBuild()
         val run = DefenseRun(seed = 1, waves = listOf(DefenseWave(emptyList(),
             listOf(DefenseGateSpawn(0, 0f, DefenseGate.DAMAGE)),
         )), build = build)
-        advance(run, 5f)
+        advance(run, 2f)
         val gate = run.targets.single()
-        assertTrue(gate.gate!!.reward > 0)
+        val reward = gate.gate!!.reward
+        assertTrue(reward in 1 until DefenseGate.DAMAGE.cap)
         assertTrue(run.bullets.any { it.position > gate.depth + 1f })
         assertEquals(100, build.damage)
-        advance(run, 7f)
-        assertEquals(300, build.damage)
+        run.steer(.8f)
+        advance(run, 10f)
+        assertTrue(build.damage in (100 + reward) until 300)
         assertTrue(run.targets.isEmpty())
         val collected = build.damage
         advance(run, 2f)
         assertEquals(collected, build.damage)
         assertEquals(0, run.kills)
+    }
+
+    @Test fun fullyChargedGatesPayAndDisappearBeforeReachingTheLine() {
+        for (kind in DefenseGate.entries) {
+            val build = DefenseBuild()
+            val run = DefenseRun(1, waves = listOf(DefenseWave(emptyList(),
+                listOf(DefenseGateSpawn(0, 0f, kind)),
+            )), build = build)
+            advance(run, 5f)
+            assertTrue(run.targets.isEmpty())
+            assertEquals(if (kind == DefenseGate.DAMAGE) 300 else 100, build.damage)
+            assertEquals(if (kind == DefenseGate.DRONE) 2 else 1, build.squad)
+            assertEquals("${kind.label} +${formatDefensePoints(kind.cap)}", run.lastUpgrade)
+            advance(run, 10f)
+            assertEquals(if (kind == DefenseGate.DAMAGE) 300 else 100, build.damage)
+            assertEquals(if (kind == DefenseGate.DRONE) 2 else 1, build.squad)
+        }
     }
 
     @Test fun aGateChargesAndLeavesTheEntireEnemyHitBudgetAvailable() {

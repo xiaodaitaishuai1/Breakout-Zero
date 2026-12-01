@@ -189,6 +189,7 @@ class BreakoutView(context: Context) : View(context) {
         val previousPhase = defense.phase
         val hearts = defense.hearts
         val lastUpgradeAt = defense.lastUpgradeAt
+        val previousCombo = defense.combo
         defense.step(dt)
         if (defense.phase == DefensePhase.CHOOSING && previousPhase != defense.phase) {
             selectedUpgrade = 0
@@ -198,6 +199,8 @@ class BreakoutView(context: Context) : View(context) {
                 defense.phase == DefensePhase.CHOOSING && previousPhase != defense.phase)) {
             performHapticFeedback(if (hearts > defense.hearts) HapticFeedbackConstants.LONG_PRESS
                 else HapticFeedbackConstants.KEYBOARD_TAP)
+        } else if (haptics && (previousCombo < 5 && defense.combo >= 5 || previousCombo < 15 && defense.combo >= 15)) {
+            performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
         }
         val ended = defense.phase == DefensePhase.WON || defense.phase == DefensePhase.LOST ||
             defense.phase == DefensePhase.TIMED_OUT
@@ -401,7 +404,7 @@ class BreakoutView(context: Context) : View(context) {
         val hint = when {
             upgrade != null && defense.tick - defense.lastUpgradeAt < 2 * TICKS_PER_SECOND -> "已获得 $upgrade"
             defense.seconds < 4 -> "左右拖动 · 自动射击"
-            defense.seconds < 10 -> "射击蓝门提高收益，到防线自动领取"
+            defense.seconds < 10 -> "蓝门打满立即领取，未满到防线结算"
             else -> null
         }
         if (hint != null) pen.text(c, hint, 200f, bottom - 31f, 14f, supplyColor, true, true)
@@ -425,7 +428,8 @@ class BreakoutView(context: Context) : View(context) {
         val y = h * .5f
         if (defense.phase == DefensePhase.CHOOSING) {
             pen.box(c, 22f, y - 159f, 378f, y + 161f, 16f, panel, treasureColor)
-            pen.text(c, "战利品宝箱", 200f, y - 124f, 28f, treasureColor, true, true)
+            val title = if (defense.choosingWaveReward) "第 ${defense.wave} 波完成" else "战利品宝箱"
+            pen.text(c, title, 200f, y - 124f, 28f, treasureColor, true, true)
             pen.text(c, "选一项强化，继续守线", 200f, y - 90f, 15f, muted, center = true)
             defense.choices.forEachIndexed { index, upgrade ->
                 val top = y - 67f + index * 70f
@@ -513,8 +517,8 @@ class BreakoutView(context: Context) : View(context) {
         pen.line(c, left, sliderY, right, sliderY, 5f, border)
         pen.line(c, left, sliderY, thumb, sliderY, 5f, lime)
         pen.circle(c, thumb, sliderY, 9f, lime)
-        pen.text(c, "100%", left, sliderY + 23f, 12f, muted, center = true)
-        pen.text(c, "400%", right, sliderY + 23f, 12f, muted, center = true)
+        pen.text(c, "$DEFENSE_MIN_DENSITY%", left, sliderY + 23f, 12f, muted, center = true)
+        pen.text(c, "$DEFENSE_MAX_DENSITY%", right, sliderY + 23f, 12f, muted, center = true)
         button(c, 24f, bottom - 58f, 376f, bottom, "开始战斗", true, ::launchDefense)
     }
 
