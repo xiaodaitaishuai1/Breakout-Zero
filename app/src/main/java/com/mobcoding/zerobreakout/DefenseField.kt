@@ -1,15 +1,19 @@
 package com.mobcoding.zerobreakout
 
 import android.graphics.Canvas
+import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.sin
 
 internal val supplyColor = 0xff70ddff.toInt()
 internal val treasureColor = 0xffffcf79.toInt()
+internal val defenseThreatColor = 0xffff655e.toInt()
 private val floorColor = 0xff142730.toInt()
 private val fieldEdge = 0xff34515c.toInt()
 private val runnerColor = 0xffffb575.toInt()
 private val eliteColor = 0xffff81a9.toInt()
 private val bossColor = 0xffef7e8e.toInt()
+private val lightningColor = 0xff8ae9ff.toInt()
 
 internal class DefenseField(private val pen: Drawing) {
     fun draw(c: Canvas, height: Float, top: Float, bottomInset: Float, run: DefenseRun?, ambient: Float) {
@@ -47,7 +51,6 @@ internal class DefenseField(private val pen: Drawing) {
             return
         }
         for (bullet in run.bullets) {
-            val x = x(bullet.lane)
             val color = when {
                 bullet.burn > 0 -> GateStat.BURN.color
                 bullet.armor > 0 -> GateStat.ARMOR.color
@@ -55,9 +58,24 @@ internal class DefenseField(private val pen: Drawing) {
                 else -> lime
             }
             val head = y(bullet.position)
-            val tail = y(maxOf(0f, bullet.position - 3.2f))
-            pen.line(c, x, tail, x, head, 2.7f, color)
-            pen.circle(c, x, head, 1.6f, ink)
+            val tailDepth = maxOf(0f, bullet.position - 3.2f)
+            val headX = x(bullet.laneAt(bullet.position))
+            pen.line(c, x(bullet.laneAt(tailDepth)), y(tailDepth), headX, head, 2.7f, color)
+            pen.circle(c, headX, head, 1.6f, ink)
+        }
+        for (broken in run.breaks) {
+            val progress = (run.tick - broken.tick) / DEFENSE_EFFECT_TICKS.toFloat()
+            val color = faded(enemyColor(broken.enemy), 1f - progress)
+            val x = x(broken.lane)
+            val y = y(broken.depth)
+            for (index in 0 until 5) {
+                val angle = index * 1.257f + broken.tick % 7
+                val dx = cos(angle)
+                val dy = sin(angle)
+                val distance = 5f + progress * 20f
+                pen.line(c, x + dx * distance, y + dy * distance,
+                    x + dx * (distance + 5f), y + dy * (distance + 5f), 2.4f, color)
+            }
         }
         for (target in run.targets.asReversed()) {
             if (target.combat.hp <= 0) continue
@@ -73,14 +91,17 @@ internal class DefenseField(private val pen: Drawing) {
             pen.line(c, x - 12f, y - 2f, x + 12f, y - 2f, 2f, treasureColor)
             pen.box(c, x - 3f, y - 4f, x + 3f, y + 3f, 1f, treasureColor)
         }
-        for (impact in run.impacts.asReversed().take(18)) {
+        for (arc in run.arcs) {
+            lightning(c, x(arc.fromLane), y(arc.fromDepth), x(arc.toLane), y(arc.toDepth),
+                1f - (run.tick - arc.tick) / DEFENSE_EFFECT_TICKS.toFloat())
+        }
+        for (impact in run.impacts.asReversed().take(9).asReversed()) {
             val age = (run.tick - impact.tick) / 60f
             val x = x(impact.lane)
             val y = y(impact.depth) - age * 25f - 13f
             val color = if (impact.burn) ember else ink
-            val alpha = ((1f - age) * 230).toInt().coerceIn(0, 255) shl 24
             if (age < .2f) pen.circle(c, x, y(impact.depth), 3f, color)
-            pen.text(c, impact.damage.toString(), x, y, 13f, (color and 0xffffff) or alpha, true, true)
+            pen.text(c, impact.damage.toString(), x, y, 13f, faded(color, (1f - age) * .9f), true, true)
         }
         repeat(run.squad) { index ->
             drone(c, x(droneLane(run.lane, index, run.squad)), line + 13f, if (index == 0) lime else mint)
@@ -96,7 +117,65 @@ internal class DefenseField(private val pen: Drawing) {
             pen.line(c, x - 5f, y + 3f, x - 6f, y + 7f, 2f, rescueColor)
             pen.line(c, x + 4f, y + 3f, x + 5f, y + 7f, 2f, rescueColor)
         }
+        if (run.bolts.isNotEmpty() || run.targets.any { it.combat.hp > 0 && it.warning != null }) {
+            val core = x(run.lane)
+            pen.line(c, core - 6f, line + 26f, core + 6f, line + 26f, 2f, ink)
+        }
+        for (target in run.targets) {
+            val warning = target.warning ?: continue
+            if (target.combat.hp == 0) continue
+            val progress = 1f - (warning.firesAt - run.tick) / DEFENSE_WARNING_TICKS.toFloat()
+            warning(c, x(target.x), y(target.depth), x(warning.lane), line, progress)
+        }
+        for (bolt in run.bolts) {
+            val x = x(bolt.lane)
+            val y = y(bolt.depth)
+            pen.circle(c, x, y, 6f, defenseThreatColor)
+            pen.circle(c, x, y, 2.6f, ink)
+            threatMarker(c, x(bolt.aimLane), line)
+        }
     }
+
+    private fun warning(c: Canvas, fromX: Float, fromY: Float, toX: Float, toY: Float, progress: Float) {
+        val color = faded(defenseThreatColor, .42f + progress * .46f)
+        for (index in 0 until 11) {
+            val start = index / 11f
+            val end = (index + .48f) / 11f
+            pen.line(c, fromX + (toX - fromX) * start, fromY + (toY - fromY) * start,
+                fromX + (toX - fromX) * end, fromY + (toY - fromY) * end, 2f, color)
+        }
+        pen.circle(c, fromX, fromY, 4f + progress * 3f, defenseThreatColor)
+        threatMarker(c, toX, toY)
+    }
+
+    private fun threatMarker(c: Canvas, x: Float, y: Float) {
+        val halfWidth = DEFENSE_REMOTE_HIT_RADIUS * DEFENSE_LANE_SCALE
+        pen.box(c, x - halfWidth, y - 6f, x + halfWidth, y + 5f, 3f, 0x7aff655e, defenseThreatColor)
+    }
+
+    private fun lightning(c: Canvas, fromX: Float, fromY: Float, toX: Float, toY: Float, opacity: Float) {
+        val dx = toX - fromX
+        val dy = toY - fromY
+        val length = hypot(dx, dy)
+        val color = faded(lightningColor, opacity)
+        if (length < 2f) {
+            pen.circle(c, toX, toY, 7f, color)
+            return
+        }
+        val bendX = -dy / length * 5f
+        val bendY = dx / length * 5f
+        val x1 = fromX + dx * .34f + bendX
+        val y1 = fromY + dy * .34f + bendY
+        val x2 = fromX + dx * .66f - bendX
+        val y2 = fromY + dy * .66f - bendY
+        pen.line(c, fromX, fromY, x1, y1, 2.6f, color)
+        pen.line(c, x1, y1, x2, y2, 2.6f, color)
+        pen.line(c, x2, y2, toX, toY, 2.6f, color)
+        pen.circle(c, toX, toY, 3.5f, faded(ink, opacity))
+    }
+
+    private fun faded(color: Int, opacity: Float): Int =
+        (color and 0xffffff) or ((opacity.coerceIn(0f, 1f) * 255).toInt() shl 24)
 
     private fun card(c: Canvas, x: Float, y: Float, target: DefenseTarget) {
         val halfWidth = 48f
@@ -110,14 +189,11 @@ internal class DefenseField(private val pen: Drawing) {
     private fun enemy(c: Canvas, x: Float, y: Float, target: DefenseTarget, tick: Int) {
         val kind = target.enemy ?: return
         val radius = kind.radius * 102f
-        val color = when (kind) {
-            DefenseEnemy.SCOUT -> ember
-            DefenseEnemy.RUNNER -> runnerColor
-            DefenseEnemy.ARMORED -> 0xffb7a5fb.toInt()
-            DefenseEnemy.ELITE -> eliteColor
-            DefenseEnemy.BOSS -> bossColor
-        }
+        val color = enemyColor(kind)
         chassis(c, x, y, radius, color)
+        if (kind == DefenseEnemy.SHOOTER) {
+            pen.line(c, x, y + 2f, x, y + radius + 3f, 3f, color)
+        }
         val fraction = target.combat.hp.toFloat() / target.hp
         pen.box(c, x - radius, y - radius - 6f, x + radius, y - radius - 2f, 2f, 0xff542e3c.toInt())
         pen.box(c, x - radius, y - radius - 6f, x - radius + radius * 2f * fraction, y - radius - 2f, 2f, color)
@@ -126,6 +202,15 @@ internal class DefenseField(private val pen: Drawing) {
         }
         if (target.combat.burnLevel(tick) > 0) pen.circle(c, x - radius + 1f, y + radius * .53f, 3.4f, ember)
         if (target.combat.armorLevel(tick) > 0) pen.circle(c, x + radius - 1f, y + radius * .53f, 3.4f, GateStat.ARMOR.color)
+    }
+
+    private fun enemyColor(kind: DefenseEnemy): Int = when (kind) {
+        DefenseEnemy.SCOUT -> ember
+        DefenseEnemy.RUNNER -> runnerColor
+        DefenseEnemy.ARMORED -> 0xffb7a5fb.toInt()
+        DefenseEnemy.SHOOTER -> defenseThreatColor
+        DefenseEnemy.ELITE -> eliteColor
+        DefenseEnemy.BOSS -> bossColor
     }
 
     private fun chassis(c: Canvas, x: Float, y: Float, r: Float, color: Int) {
@@ -142,5 +227,5 @@ internal class DefenseField(private val pen: Drawing) {
         pen.circle(c, x, y - 2f, 1.8f, 0xff24484b.toInt())
     }
 
-    private fun x(lane: Float) = 200f + lane * 164f
+    private fun x(lane: Float) = 200f + lane * DEFENSE_LANE_SCALE
 }

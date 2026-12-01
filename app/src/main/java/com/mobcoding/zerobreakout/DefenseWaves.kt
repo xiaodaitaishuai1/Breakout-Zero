@@ -2,13 +2,17 @@ package com.mobcoding.zerobreakout
 
 import kotlin.random.Random
 
-internal const val WAVE_SECONDS = 35
+internal const val WAVE_SECONDS = 20
+internal const val DEFENSE_SECONDS = 180
 internal const val DEFENSE_SPAWN_DEPTH = 88f
+internal const val DEFENSE_LANE_SCALE = 164f
+internal const val MAX_LIGHTNING_LEVEL = 3
 
 internal enum class DefenseEnemy(val speed: Float, val radius: Float, val leaks: Int) {
     SCOUT(10f, .096f, 1),
     RUNNER(13f, .09f, 1),
     ARMORED(6.5f, .13f, 1),
+    SHOOTER(7.5f, .12f, 1),
     ELITE(5.6f, .20f, 2),
     BOSS(1.7f, .32f, 8),
 }
@@ -20,10 +24,10 @@ internal data class DefenseWave(val enemies: List<DefenseSpawn>, val cards: List
 internal enum class DefenseUpgrade(val title: String, val detail: String) {
     DAMAGE("单发伤害 +1", "每颗子弹额外造成 1 点伤害"),
     RATE("攻速 +1", "每秒额外发射一整轮子弹"),
-    RANGE("射程 +4", "更早命中靠近的敌人"),
     PIERCE("穿透 +1", "每颗子弹可额外命中一个目标"),
     BURN("灼伤 +1", "每半秒持续扣血，连射可续时"),
     ARMOR("破甲 +1", "后续直击追加破甲伤害"),
+    LIGHTNING("连锁闪电 +1", "电击附近敌人，升级增加跳跃次数与伤害"),
     DRONE("无人机 +1", "多一架无人机，多一条弹道"),
     REPAIR("防线修复 +2", "恢复两颗心，最多八颗"),
     PET("侦察犬", "每 3 秒可为下一次命中标记破甲"),
@@ -32,49 +36,55 @@ internal enum class DefenseUpgrade(val title: String, val detail: String) {
 internal fun defenseWaves(seed: Int): List<DefenseWave> {
     val random = Random(seed)
     val lanes = listOf(-.62f, -.31f, 0f, .31f, .62f)
-    val cardPool = listOf(DefenseUpgrade.DAMAGE, DefenseUpgrade.RATE, DefenseUpgrade.RANGE,
+    val cardPool = listOf(DefenseUpgrade.DAMAGE, DefenseUpgrade.RATE,
         DefenseUpgrade.PIERCE, DefenseUpgrade.BURN, DefenseUpgrade.ARMOR)
+    val batchSizes = listOf(3, 4, 4, 5, 6, 7, 8, 8)
+    val scoutHp = listOf(1, 2, 2, 3, 4, 5, 6, 7)
+    val shooterBatches = listOf(2, 4, 5)
     return List(8) { wave ->
         val enemies = mutableListOf<DefenseSpawn>()
-        if (wave == 0) {
-            enemies += DefenseSpawn(0, DefenseEnemy.SCOUT, 0f, 2)
-            enemies += DefenseSpawn(2, DefenseEnemy.SCOUT, 0f, 2)
-        }
+        val shooters = if (wave == 0) 0 else minOf(3, (wave + 1) / 2)
+        val rangedBatches = shooterBatches.take(shooters)
         val eliteLane = if (wave == 0) 0f else lanes.random(random)
-        val groupStarts = if (wave == 0) listOf(5, 11, 16, 26) else listOf(1, 7, 14, 19, 25)
-        for (start in groupStarts) {
-            val lane = lanes.random(random)
-            val kind = when {
-                wave >= 2 && random.nextInt(4) == 0 -> DefenseEnemy.ARMORED
-                wave > 0 && random.nextBoolean() -> DefenseEnemy.RUNNER
-                else -> DefenseEnemy.SCOUT
-            }
-            val count = 2 + wave / 2
-            val hp = (2 + wave * 2) * if (kind == DefenseEnemy.ARMORED) 2 else 1
-            val formation = if (wave >= 2) random.nextInt(3) else 0
-            for (index in 0 until count) {
-                val targetLane = if (formation == 1 && index % 2 == 1) (if (lane >= 0f) -.62f else .62f) else lane
-                enemies += DefenseSpawn(start + index, kind, targetLane + random.nextInt(-1, 2) * .035f, hp)
-                if (formation == 2 && index < 1 + wave / 2) {
-                    val flank = if (lane > 0f) lane - .32f else lane + .32f
-                    enemies += DefenseSpawn(start + index, kind, flank, hp)
+        repeat(6) { batch ->
+            val opening = wave == 0 && batch < 2
+            val lane = if (opening) 0f else lanes.random(random)
+            val flank = if (lane > 0f) lane - .31f else lane + .31f
+            val split = wave >= 2 && (batch % 2 == 1 || wave >= 5)
+            repeat(batchSizes[wave]) { index ->
+                val kind = when {
+                    index == 0 && batch in rangedBatches -> DefenseEnemy.SHOOTER
+                    wave >= 2 && index == batchSizes[wave] - 1 && batch % 2 == 1 -> DefenseEnemy.ARMORED
+                    wave > 0 && index % 3 == 1 -> DefenseEnemy.RUNNER
+                    else -> DefenseEnemy.SCOUT
                 }
+                val targetLane = if (split && index % 2 == 1) flank else lane
+                val jitter = if (opening) 0f else random.nextInt(-1, 2) * .055f
+                val hp = when (kind) {
+                    DefenseEnemy.ARMORED -> scoutHp[wave] * 2
+                    DefenseEnemy.SHOOTER -> scoutHp[wave] + 2
+                    else -> scoutHp[wave] + if (wave == 0 && batch >= 2) 1 else 0
+                }
+                val offset = if (opening) index else index * 3 / batchSizes[wave]
+                enemies += DefenseSpawn(batch * 3 + offset, kind, targetLane + jitter, hp)
             }
         }
         if (wave < 7) {
-            enemies += DefenseSpawn(20, DefenseEnemy.ELITE, eliteLane, 9 + wave * 10)
+            enemies += DefenseSpawn(12, DefenseEnemy.ELITE, eliteLane, 7 + wave * 6)
         } else {
-            enemies += DefenseSpawn(0, DefenseEnemy.BOSS, 0f, 950)
+            enemies += DefenseSpawn(0, DefenseEnemy.BOSS, 0f, 3600)
         }
         val side = if (random.nextBoolean()) -.48f else .48f
-        val cards = if (wave == 0) {
-            listOf(DefenseCardSpawn(3, 0f, DefenseUpgrade.DAMAGE, 3),
-                DefenseCardSpawn(14, side, cardPool.random(random), 4))
-        } else {
-            val primary = if (wave == 2 || wave == 4 || wave == 6) DefenseUpgrade.DRONE else cardPool.random(random)
-            listOf(DefenseCardSpawn(4, side, primary, 4 + wave),
-                DefenseCardSpawn(21, -side, cardPool.random(random), 4 + wave))
+        val primary = when (wave) {
+            0 -> DefenseUpgrade.DAMAGE
+            1, 3, 5 -> DefenseUpgrade.LIGHTNING
+            2, 4, 6 -> DefenseUpgrade.DRONE
+            else -> cardPool.random(random)
         }
+        val cards = listOf(
+            DefenseCardSpawn(3, if (wave == 0) 0f else side, primary, 3 + wave),
+            DefenseCardSpawn(10, -side, cardPool.random(random), 4 + wave),
+        )
         DefenseWave(enemies.sortedBy { it.second }, cards)
     }
 }

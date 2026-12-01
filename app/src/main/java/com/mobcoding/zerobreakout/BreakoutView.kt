@@ -192,8 +192,9 @@ class BreakoutView(context: Context) : View(context) {
             performHapticFeedback(if (hearts > defense.hearts) HapticFeedbackConstants.LONG_PRESS
                 else HapticFeedbackConstants.KEYBOARD_TAP)
         }
-        if (defense.wavesCleared > defenseBest || defense.kills > defenseKills &&
-            (defense.phase == DefensePhase.WON || defense.phase == DefensePhase.LOST)) {
+        val ended = defense.phase == DefensePhase.WON || defense.phase == DefensePhase.LOST ||
+            defense.phase == DefensePhase.TIMED_OUT
+        if (defense.wavesCleared > defenseBest || ended && defense.kills > defenseKills) {
             defenseBest = maxOf(defenseBest, defense.wavesCleared)
             defenseKills = maxOf(defenseKills, defense.kills)
             prefs.edit().putInt("defense_best_waves", defenseBest).putInt("defense_best_kills", defenseKills).apply()
@@ -213,7 +214,10 @@ class BreakoutView(context: Context) : View(context) {
             }
             MotionEvent.ACTION_MOVE -> {
                 val move = event.findPointerIndex(pointer)
-                if (move >= 0 && canSteer()) steer(draggedFrom + (event.getX(move) / scale - downX) / 150f)
+                if (move >= 0 && canSteer()) {
+                    val laneScale = if (screen == Screen.DEFENSE) DEFENSE_LANE_SCALE else 150f
+                    steer(draggedFrom + (event.getX(move) / scale - downX) / laneScale)
+                }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
                 if (event.getPointerId(index) == pointer) pointer = MotionEvent.INVALID_POINTER_ID
@@ -283,10 +287,11 @@ class BreakoutView(context: Context) : View(context) {
 
     private fun defenseHud(c: Canvas) {
         val top = defenseTop()
-        val time = "${defense.seconds / 60}:${(defense.seconds % 60).toString().padStart(2, '0')}"
+        val timeLeft = defense.secondsLeft
+        val time = "${timeLeft / 60}:${(timeLeft % 60).toString().padStart(2, '0')}"
         val wave = if (defense.wave == defense.waveCount) "首领波" else "敌袭"
         pen.text(c, "$wave  ${defense.wave} / ${defense.waveCount}", 22f, top + 14f, 24f, ink, true)
-        pen.text(c, time, 276f, top + 14f, 17f, muted, true, true)
+        pen.text(c, time, 276f, top + 14f, 20f, if (timeLeft <= 20) defenseThreatColor else ink, true, true)
         button(c, 332f, top - 3f, 377f, top + 31f, "Ⅱ", action = ::suspendRun)
         pen.box(c, 22f, top + 35f, 377f, top + 40f, 2.5f, border)
         if (defense.waveProgress > 0f) {
@@ -296,7 +301,7 @@ class BreakoutView(context: Context) : View(context) {
         statChip(c, GateStat.DAMAGE, defense.damage.toString(), 142f, top + 49f)
         statChip(c, GateStat.FIRE_RATE, "${defense.rate}/秒", 263f, top + 49f)
         val upgrades = buildList {
-            if (defense.rangeBonus > 0) add("射程 +${defense.rangeBonus}")
+            if (defense.lightning > 0) add("闪电 ${defense.lightning}/$MAX_LIGHTNING_LEVEL")
             if (defense.pierce > 0) add("穿透 ${defense.pierce}")
             if (defense.burn > 0) add("灼伤 ${defense.burn}")
             if (defense.armor > 0) add("破甲 ${defense.armor}")
@@ -357,6 +362,7 @@ class BreakoutView(context: Context) : View(context) {
         val title = when (defense.phase) {
             DefensePhase.WON -> "防线守住了"
             DefensePhase.LOST -> "防线失守"
+            DefensePhase.TIMED_OUT -> "时间到"
             else -> "守线已暂停"
         }
         pen.box(c, 24f, y - 124f, 376f, y + 129f, 16f, panel, border)
@@ -374,7 +380,7 @@ class BreakoutView(context: Context) : View(context) {
         val top = maxOf(safeTop / scale + 40, h * .10f)
         pen.text(c, "零号突围", 25f, top + 34, 55f, ink, true)
         pen.text(c, "守线肉鸽", 28f, top + 81, 21f, lime, true)
-        pen.text(c, "自动射击 · 守住 8 波 · 局内随机强化", 28f, top + 113, 15f, muted)
+        pen.text(c, "3 分钟 · 8 波敌袭 · 局内随机强化", 28f, top + 113, 15f, muted)
         val end = h - maxOf(safeBottom / scale + 10f, 27f)
         pen.gradient(c, end - 174, end + 27, 0x00122025, 0xff122025.toInt())
         if (defenseBest > 0 || defenseKills > 0) {

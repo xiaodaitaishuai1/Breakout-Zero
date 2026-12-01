@@ -2,7 +2,7 @@ package com.mobcoding.zerobreakout
 
 internal const val TICKS_PER_SECOND = 120
 internal const val BASE_RANGE = 47f
-private const val BULLET_SPEED = 80f
+internal const val BULLET_SPEED = 80f
 private const val BURN_INTERVAL = TICKS_PER_SECOND / 2
 private const val BURN_DURATION = TICKS_PER_SECOND * 2
 internal const val ARMOR_DURATION = TICKS_PER_SECOND * 3
@@ -22,12 +22,15 @@ class Bullet internal constructor(
     internal val burn: Int,
     internal val armor: Int,
     pierce: Int,
+    private val laneSlope: Float = 0f,
 ) {
     var position = startAt
         private set
     internal var hitsRemaining = pierce + 1
         private set
     internal val reachedLimit: Boolean get() = position >= startAt + range
+
+    internal fun laneAt(depth: Float): Float = lane + (depth - startAt) * laneSlope
 
     internal fun advance() {
         position = minOf(startAt + range, position + BULLET_SPEED / TICKS_PER_SECOND)
