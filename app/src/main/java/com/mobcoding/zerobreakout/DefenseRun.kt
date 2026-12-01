@@ -315,14 +315,12 @@ internal class DefenseRun(
                 }
             }
             if (contacts.size > 1) contacts.sortBy { it.fraction }
-            var stoppedAtGate = false
             for ((target) in contacts) {
                 if (target.combat.hp == 0) continue
                 val gate = target.gate
                 if (gate != null) {
                     gate.hit(bullet.damage)
-                    stoppedAtGate = true
-                    break
+                    continue
                 }
                 val mark = hasPet && tick >= petReadyAt
                 if (mark) petReadyAt = tick + ARMOR_DURATION
@@ -339,7 +337,7 @@ internal class DefenseRun(
                 if (phase == DefensePhase.RUNNING) chainLightning(target)
                 if (bullet.hitsRemaining == 0 || phase == DefensePhase.WON) break
             }
-            if (stoppedAtGate || bullet.hitsRemaining == 0 || bullet.reachedLimit) iterator.remove()
+            if (bullet.hitsRemaining == 0 || bullet.reachedLimit) iterator.remove()
         }
     }
 

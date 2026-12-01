@@ -52,6 +52,7 @@ internal data class DefenseWave(val enemies: List<DefenseSpawn>, val gates: List
 
 internal fun defenseWaves(seed: Int, stage: DefenseStage, density: Int): List<DefenseWave> {
     val random = Random(seed xor (stage.ordinal * 45293))
+    val formationRandom = Random(seed xor (stage.ordinal * 81463) xor 32633)
     val lanes = listOf(-.58f, -.29f, 0f, .29f, .58f)
     val waveCounts = listOf(18, 24, 24, 30, 36, 42, 48, 48)
     val scoutHp = listOf(1, 1, 1, 2, 2, 3, 3, 4)
@@ -71,6 +72,8 @@ internal fun defenseWaves(seed: Int, stage: DefenseStage, density: Int): List<De
             }
             val flank = if (center >= 0f) center - .29f else center + .29f
             val groupSize = count * (batch + 1) / 6 - count * batch / 6
+            val tracks = listOf(-.15f, 0f, .15f).shuffled(formationRandom)
+            val spacing = waveTicks / groupSize
             repeat(groupSize) { index ->
                 val kind = when {
                     wave > 0 && index == 0 && batch in 2..4 && batch < 3 + wave / 2 -> DefenseEnemy.SHOOTER
@@ -79,19 +82,20 @@ internal fun defenseWaves(seed: Int, stage: DefenseStage, density: Int): List<De
                     wave >= 3 && stage == DefenseStage.JUNCTION && index == groupSize / 2 -> DefenseEnemy.RUNNER
                     else -> DefenseEnemy.SCOUT
                 }
-                val lane = when {
-                    opening -> 0f
-                    stage == DefenseStage.OUTPOST -> center + (index % 3 - 1) * .075f
+                val baseLane = when {
                     stage == DefenseStage.JUNCTION -> if (wave >= 2 && batch % 2 == 1 && index >= groupSize * 4 / 5)
                         flank else center
-                    else -> if (index % 5 == 4) flank else center + (index % 3 - 1) * .06f
+                    stage == DefenseStage.FOUNDRY && !opening && index % 5 == 4 -> flank
+                    else -> center
                 }
+                val lane = baseLane + tracks[index % tracks.size] + formationRandom.nextFloat() * .07f - .035f
                 val hp = when (kind) {
                     DefenseEnemy.ARMORED -> scoutHp[wave] + 2
                     DefenseEnemy.SHOOTER -> scoutHp[wave] + 1
                     else -> scoutHp[wave]
                 }
-                enemies += DefenseSpawn(batch * 3, kind, lane, hp, index * waveTicks / groupSize)
+                val offset = index * waveTicks / groupSize + formationRandom.nextInt(spacing * 3 / 4 + 1)
+                enemies += DefenseSpawn(batch * 3, kind, lane, hp, offset)
             }
         }
         val commanderLane = if (wave <= 2) 0f else firstSide * .65f

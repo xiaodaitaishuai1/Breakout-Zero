@@ -15,12 +15,12 @@ internal fun formatDefensePoints(value: Int): String =
     "${value / DEFENSE_POINT}.${(value % DEFENSE_POINT).toString().padStart(2, '0')}"
 
 internal class DefenseGateCharge(val kind: DefenseGate) {
-    // One incoming damage point adds one hundredth of a reward point.
-    private var charge = 0
-    val reward: Int get() = if (charge == 0) 0 else maxOf(1, charge / DEFENSE_POINT)
+    // Ten hundredths of incoming damage add one hundredth of reward.
+    private var damageReceived = 0
+    val reward: Int get() = damageReceived / 10
 
     fun hit(damage: Int) {
-        charge = (charge + damage).coerceAtMost(kind.cap * DEFENSE_POINT)
+        damageReceived = (damageReceived + damage).coerceAtMost(kind.cap * 10)
     }
 }
 

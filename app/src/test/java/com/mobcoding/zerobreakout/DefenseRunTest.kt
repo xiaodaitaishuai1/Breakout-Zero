@@ -8,6 +8,15 @@ import kotlin.math.abs
 import kotlin.random.Random
 
 class DefenseRunTest {
+    @Test fun openingEnemiesAreSpreadAcrossTheFieldWithUnevenTiming() {
+        for (stage in DefenseStage.entries) {
+            val opening = defenseWaves(7, stage, 200).first().enemies.filter { it.second < 3 }
+            assertTrue(opening.maxOf { it.lane } - opening.minOf { it.lane } >= .25f)
+            assertTrue(opening.map { it.lane }.distinct().size >= 4)
+            assertTrue(opening.zipWithNext { a, b -> b.atTick - a.atTick }.distinct().size > 1)
+            assertTrue(opening != defenseWaves(11, stage, 200).first().enemies.filter { it.second < 3 })
+        }
+    }
     @Test fun densityScalesTheRegularEnemyCountAcrossEveryStage() {
         for (stage in DefenseStage.entries) {
             for (density in listOf(100, 200, 400)) {
@@ -29,9 +38,9 @@ class DefenseRunTest {
         val gate = DefenseGateCharge(DefenseGate.DAMAGE)
         assertEquals(0, gate.reward)
         gate.hit(180)
-        assertEquals(1, gate.reward)
+        assertEquals(18, gate.reward)
         repeat(4) { gate.hit(180) }
-        assertEquals(9, gate.reward)
+        assertEquals(90, gate.reward)
         repeat(120) { gate.hit(180) }
         assertEquals(200, gate.reward)
     }
@@ -328,23 +337,37 @@ class DefenseRunTest {
         assertEquals(DefensePhase.LOST, run.phase)
     }
 
-    @Test fun aGatePaysOnceAtTheLineAndStopsEvenPiercingRounds() {
-        val build = DefenseBuild().apply { apply(DefenseReward(DefenseUpgrade.PIERCE, 2)) }
+    @Test fun aGatePaysOnceAtTheLine() {
+        val build = DefenseBuild()
         val run = DefenseRun(seed = 1, waves = listOf(DefenseWave(emptyList(),
             listOf(DefenseGateSpawn(0, 0f, DefenseGate.DAMAGE)),
         )), build = build)
         advance(run, 5f)
         val gate = run.targets.single()
         assertTrue(gate.gate!!.reward > 0)
-        assertTrue(run.bullets.all { it.position < gate.depth + 1f })
+        assertTrue(run.bullets.any { it.position > gate.depth + 1f })
         assertEquals(100, build.damage)
         advance(run, 7f)
-        assertTrue(build.damage in 101..300)
+        assertEquals(300, build.damage)
         assertTrue(run.targets.isEmpty())
         val collected = build.damage
         advance(run, 2f)
         assertEquals(collected, build.damage)
         assertEquals(0, run.kills)
+    }
+
+    @Test fun aGateChargesAndLeavesTheEntireEnemyHitBudgetAvailable() {
+        for (pierce in 0..2) {
+            val build = DefenseBuild()
+            if (pierce > 0) build.apply(DefenseReward(DefenseUpgrade.PIERCE, pierce))
+            val run = DefenseRun(1, waves = listOf(DefenseWave(
+                List(4) { DefenseSpawn(0, DefenseEnemy.SCOUT, 0f, 1) },
+                listOf(DefenseGateSpawn(0, 0f, DefenseGate.DAMAGE)),
+            )), build = build)
+            while (run.kills == 0 && run.tick < 2 * TICKS_PER_SECOND) run.step(1f / TICKS_PER_SECOND)
+            assertEquals(pierce + 1, run.kills)
+            assertTrue(run.targets.first { it.gate != null }.gate!!.reward > 0)
+        }
     }
 
     @Test fun winningTheFinalBossAndRestartingResetTheBuild() {
