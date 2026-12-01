@@ -41,7 +41,7 @@ class Bullet internal constructor(
     }
 }
 
-class CombatTarget internal constructor(maxHp: Int) {
+class CombatTarget internal constructor(maxHp: Int, private val unitsPerPoint: Int = 1) {
     var hp = maxHp
         private set
     private var burnStrength = 0
@@ -60,7 +60,7 @@ class CombatTarget internal constructor(maxHp: Int) {
     }
 
     internal fun hit(bullet: Bullet, tick: Int, petMark: Boolean) {
-        takeDamage(bullet.damage, armorLevel(tick))
+        takeDamage(bullet.damage, armorLevel(tick) * unitsPerPoint)
         if (hp == 0) return
         if (bullet.burn > 0) applyBurn(bullet.burn, tick)
         if (bullet.armor > 0) armorUntil[bullet.armor] = tick + ARMOR_DURATION
@@ -83,7 +83,7 @@ class CombatTarget internal constructor(maxHp: Int) {
 
     internal fun tickBurn(tick: Int): Int {
         if (hp == 0 || tick != nextBurn || tick > burnUntil) return 0
-        val damage = minOf(hp, burnStrength)
+        val damage = minOf(hp, burnStrength * unitsPerPoint)
         hp -= damage
         nextBurn += BURN_INTERVAL
         return damage

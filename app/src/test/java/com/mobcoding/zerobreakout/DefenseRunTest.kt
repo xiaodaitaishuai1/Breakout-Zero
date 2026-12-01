@@ -5,8 +5,75 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.abs
+import kotlin.random.Random
 
 class DefenseRunTest {
+    @Test fun densityScalesTheRegularEnemyCountAcrossEveryStage() {
+        for (stage in DefenseStage.entries) {
+            for (density in listOf(100, 200, 400)) {
+                val waves = defenseWaves(7, stage, density)
+                assertEquals(8, waves.size)
+                assertEquals(listOf(18, 24, 24, 30, 36, 42, 48, 48).map { it * density / 100 },
+                    waves.map { wave -> wave.enemies.count { !it.enemy.commander } })
+                assertEquals(listOf(2, 4, 6), waves.mapIndexedNotNull { index, wave ->
+                    (index + 1).takeIf { wave.enemies.any { it.enemy == DefenseEnemy.ELITE } }
+                })
+                assertEquals(listOf(3, 5, 7), waves.mapIndexedNotNull { index, wave ->
+                    (index + 1).takeIf { wave.enemies.any { it.enemy == DefenseEnemy.MINIBOSS } }
+                })
+            }
+        }
+    }
+
+    @Test fun fractionalGateChargeKeepsPrecisionUntilPayout() {
+        val gate = DefenseGateCharge(DefenseGate.DAMAGE)
+        assertEquals(0, gate.reward)
+        gate.hit(180)
+        assertEquals(1, gate.reward)
+        repeat(4) { gate.hit(180) }
+        assertEquals(9, gate.reward)
+        repeat(120) { gate.hit(180) }
+        assertEquals(200, gate.reward)
+    }
+
+    @Test fun fractionalDroneCreditCarriesAcrossGates() {
+        val build = DefenseBuild()
+        build.collectGate(DefenseGate.DRONE, 60)
+        assertEquals(1, build.squad)
+        build.collectGate(DefenseGate.DRONE, 40)
+        assertEquals(2, build.squad)
+        build.collectGate(DefenseGate.DAMAGE, 80)
+        assertEquals(180, build.damage)
+    }
+
+    @Test fun stagesUnlockInOrderAndDensityIsClampedAndSnapped() {
+        assertEquals(100, defenseDensity(-25))
+        assertEquals(200, defenseDensity(DEFENSE_DEFAULT_DENSITY))
+        assertEquals(225, defenseDensity(218))
+        assertEquals(400, defenseDensity(999))
+        assertEquals(1, DefenseStage.OUTPOST.unlockAfterWin(0))
+        assertEquals(2, DefenseStage.JUNCTION.unlockAfterWin(1))
+        assertEquals(2, DefenseStage.FOUNDRY.unlockAfterWin(2))
+        assertEquals(2, DefenseStage.OUTPOST.unlockAfterWin(2))
+    }
+
+    @Test fun seededRewardsShowUniqueOptionsAndRespectRemainingLevels() {
+        val build = DefenseBuild().apply {
+            apply(DefenseReward(DefenseUpgrade.LIGHTNING, 2))
+            apply(DefenseReward(DefenseUpgrade.ICE, 2))
+            apply(DefenseReward(DefenseUpgrade.ICE, 1))
+        }
+        assertEquals(build.offer(Random(123)), build.offer(Random(123)))
+        val rolls = (1..30).flatMap { seed ->
+            val offers = build.offer(Random(seed))
+            assertEquals(3, offers.map { it.upgrade }.distinct().size)
+            offers
+        }
+        assertTrue(rolls.none { it.upgrade == DefenseUpgrade.ICE })
+        assertTrue(rolls.any { it.upgrade == DefenseUpgrade.LIGHTNING })
+        assertTrue(rolls.filter { it.upgrade == DefenseUpgrade.LIGHTNING }.all { it.amount == 1 })
+        assertTrue(rolls.all { it.amount in 1..it.upgrade.maxRoll })
+    }
     @Test fun aLivingBossCausesTimeoutAtThreeMinutesAtEveryFrameRate() {
         for (fps in listOf(30, 60, 120)) {
             val boss = DefenseSpawn(0, DefenseEnemy.BOSS, 0f, 1000)
@@ -28,14 +95,11 @@ class DefenseRunTest {
     }
 
     @Test fun aLethalHitOnTheDeadlineWins() {
-        val cards = listOf(
-            DefenseCardSpawn(0, 0f, DefenseUpgrade.RATE, 1),
-            DefenseCardSpawn(172, 0f, DefenseUpgrade.RATE, 12),
-        )
-        val run = DefenseRun(seed = 1, waves = listOf(DefenseWave(
-            enemies = listOf(DefenseSpawn(178, DefenseEnemy.BOSS, -.3f, 15)),
-            cards = cards,
-        )))
+        val build = DefenseBuild().apply {
+            repeat(5) { apply(DefenseReward(DefenseUpgrade.RATE, 1)) }
+        }
+        val boss = DefenseSpawn(179, DefenseEnemy.BOSS, 0f, 5, offsetTicks = 73)
+        val run = DefenseRun(seed = 1, waves = listOf(DefenseWave(listOf(boss))), build = build)
         advance(run, 181f, fps = TICKS_PER_SECOND)
         assertEquals(DEFENSE_SECONDS * TICKS_PER_SECOND, run.tick)
         assertEquals(DefensePhase.WON, run.phase)
@@ -65,12 +129,12 @@ class DefenseRunTest {
     }
 
     @Test fun slantedProjectilePiercesTwoTargetsInContactOrder() {
-        val run = DefenseRun(seed = 1, waves = listOf(DefenseWave(
+        val build = DefenseBuild().apply { apply(DefenseReward(DefenseUpgrade.PIERCE, 1)) }
+        val run = DefenseRun(seed = 1, build = build, waves = listOf(DefenseWave(
             enemies = listOf(
                 DefenseSpawn(1, DefenseEnemy.SCOUT, .13f, 1),
                 DefenseSpawn(1, DefenseEnemy.RUNNER, .13f, 1),
             ),
-            cards = listOf(DefenseCardSpawn(0, 0f, DefenseUpgrade.PIERCE, 1)),
         )))
         advance(run, 2.2f)
         assertEquals(2, run.kills)
@@ -78,6 +142,29 @@ class DefenseRunTest {
         assertEquals(2, hits.size)
         assertTrue(hits[0].depth < hits[1].depth)
         assertTrue(hits.last().tick - hits.first().tick < TICKS_PER_SECOND / 5)
+    }
+
+    @Test fun oneBulletKillsExactlyOnePlusItsPierceInOverlappingEnemies() {
+        for (pierce in 0..2) {
+            val build = DefenseBuild()
+            if (pierce > 0) build.apply(DefenseReward(DefenseUpgrade.PIERCE, pierce))
+            val overlapping = List(5) { DefenseSpawn(0, DefenseEnemy.SCOUT, 0f, 1) }
+            val run = DefenseRun(seed = 1, waves = listOf(DefenseWave(overlapping)), build = build)
+            while (run.kills == 0 && run.tick < 2 * TICKS_PER_SECOND) run.step(1f / TICKS_PER_SECOND)
+            assertEquals(pierce + 1, run.kills)
+            assertEquals(pierce + 1, run.impacts.size)
+        }
+    }
+
+    @Test fun fractionalDamageIsActuallyDeductedWithIntegerHud() {
+        val build = DefenseBuild().apply { collectGate(DefenseGate.DAMAGE, 80) }
+        val run = DefenseRun(1, waves = listOf(DefenseWave(
+            listOf(DefenseSpawn(0, DefenseEnemy.SCOUT, 0f, 2)),
+        )), build = build)
+        while (run.impacts.isEmpty() && run.tick < 2 * TICKS_PER_SECOND) run.step(1f / TICKS_PER_SECOND)
+        assertEquals(1, run.damage)
+        assertEquals(180, run.impacts.single().damage)
+        assertEquals(20, run.targets.single().combat.hp)
     }
 
     @Test fun shooterWarnsAtAFixedLaneAndTheVolleyCanBeDodged() {
@@ -119,8 +206,61 @@ class DefenseRunTest {
         assertEquals(7, run.hearts)
     }
 
+    @Test fun shieldBlocksOneShotAndRechargesAfterSixSecondsAtLevelThree() {
+        val build = DefenseBuild().apply {
+            apply(DefenseReward(DefenseUpgrade.INTERCEPT, 2))
+            apply(DefenseReward(DefenseUpgrade.INTERCEPT, 1))
+        }
+        val run = DefenseRun(1, waves = listOf(DefenseWave(
+            listOf(DefenseSpawn(0, DefenseEnemy.SHOOTER, .60f, 20)),
+        )), build = build)
+        assertTrue(run.shieldReady)
+        while (run.shieldReady && run.tick < 6 * TICKS_PER_SECOND) run.step(1f / TICKS_PER_SECOND)
+        val interceptedAt = run.tick
+        assertFalse(run.shieldReady)
+        assertEquals(8, run.hearts)
+        run.steer(-.8f)
+        while (run.tick < interceptedAt + 6 * TICKS_PER_SECOND - 1) run.step(1f / TICKS_PER_SECOND)
+        assertFalse(run.shieldReady)
+        run.step(1f / TICKS_PER_SECOND)
+        assertTrue(run.shieldReady)
+    }
+
+    @Test fun freezingAHitSurvivorReducesItsSpeedForOneSecond() {
+        val build = DefenseBuild().apply { apply(DefenseReward(DefenseUpgrade.ICE, 2)) }
+        val run = DefenseRun(1, waves = listOf(DefenseWave(
+            listOf(DefenseSpawn(0, DefenseEnemy.SCOUT, 0f, 100)),
+        )), build = build)
+        while (run.impacts.isEmpty() && run.tick < 2 * TICKS_PER_SECOND) run.step(1f / TICKS_PER_SECOND)
+        val target = run.targets.single()
+        assertEquals(7f, target.speedAt(run.tick), .001f)
+        assertTrue(target.frozen(run.tick + TICKS_PER_SECOND - 1))
+        assertFalse(target.frozen(run.tick + TICKS_PER_SECOND))
+    }
+
+    @Test fun shockwaveHasAOneSecondCooldownAndDamagesNeighbors() {
+        val build = DefenseBuild().apply { apply(DefenseReward(DefenseUpgrade.SHOCKWAVE, 1)) }
+        val run = DefenseRun(1, waves = listOf(DefenseWave(
+            List(8) { DefenseSpawn(0, DefenseEnemy.SCOUT, 0f, 1) } +
+                DefenseSpawn(0, DefenseEnemy.SCOUT, .22f, 5) +
+                DefenseSpawn(0, DefenseEnemy.RUNNER, .61f, 1),
+        )), build = build)
+        while (run.pulses.isEmpty() && run.tick < 2 * TICKS_PER_SECOND) run.step(1f / TICKS_PER_SECOND)
+        assertEquals(400, run.targets.single { it.x == .22f }.combat.hp)
+        assertEquals(8, run.kills)
+        val firstPulse = run.tick
+        run.steer(.61f)
+        while (run.kills < 9 && run.tick < firstPulse + TICKS_PER_SECOND - 1) run.step(1f / TICKS_PER_SECOND)
+        assertEquals(9, run.kills)
+        assertTrue(run.pulses.none { it.tick > firstPulse })
+    }
+
     @Test fun levelThreeLightningJumpsToThreeDistinctEnemiesAndDropsAnEliteChest() {
-        val run = DefenseRun(seed = 1, waves = listOf(DefenseWave(
+        val build = DefenseBuild().apply {
+            apply(DefenseReward(DefenseUpgrade.LIGHTNING, 2))
+            apply(DefenseReward(DefenseUpgrade.LIGHTNING, 1))
+        }
+        val run = DefenseRun(seed = 1, build = build, waves = listOf(DefenseWave(
             enemies = listOf(
                 DefenseSpawn(3, DefenseEnemy.SCOUT, 0f, 1),
                 DefenseSpawn(3, DefenseEnemy.ELITE, .23f, 3),
@@ -128,7 +268,6 @@ class DefenseRunTest {
                 DefenseSpawn(3, DefenseEnemy.SCOUT, .54f, 3),
                 DefenseSpawn(3, DefenseEnemy.SCOUT, -.33f, 3),
             ),
-            cards = (0..3).map { DefenseCardSpawn(it, 0f, DefenseUpgrade.LIGHTNING, 1) },
         )))
         repeat(260) {
             if (run.arcs.isEmpty()) run.step(1f / 60)
@@ -137,7 +276,6 @@ class DefenseRunTest {
         assertEquals(listOf(.23f, .37f, .54f), run.arcs.map { it.toLane })
         assertEquals(4, run.kills)
         assertEquals(1, run.chests.size)
-        assertFalse(run.targets.any { it.upgrade == DefenseUpgrade.LIGHTNING })
     }
 
     @Test fun launchesOnePersistentTrackAndFreezesOnPause() {
@@ -173,7 +311,7 @@ class DefenseRunTest {
         advance(run, 1f)
         assertEquals(tick, run.tick)
         assertEquals(remaining, run.secondsLeft)
-        assertFalse(run.choose(DefenseUpgrade.PET))
+        assertFalse(run.choose(choices.first().copy(amount = 99)))
         assertEquals(choices, run.choices)
         assertTrue(run.choose(choices.first()))
         assertFalse(run.choose(choices.first()))
@@ -190,13 +328,22 @@ class DefenseRunTest {
         assertEquals(DefensePhase.LOST, run.phase)
     }
 
-    @Test fun shootingAFieldCardChargesAndGrantsTheShownUpgrade() {
+    @Test fun aGatePaysOnceAtTheLineAndStopsEvenPiercingRounds() {
+        val build = DefenseBuild().apply { apply(DefenseReward(DefenseUpgrade.PIERCE, 2)) }
         val run = DefenseRun(seed = 1, waves = listOf(DefenseWave(emptyList(),
-            listOf(DefenseCardSpawn(0, 0f, DefenseUpgrade.DAMAGE, 2)),
-        )))
-        advance(run, 1f)
-        assertEquals(2, run.damage)
-        assertEquals(1, run.cardsCollected)
+            listOf(DefenseGateSpawn(0, 0f, DefenseGate.DAMAGE)),
+        )), build = build)
+        advance(run, 5f)
+        val gate = run.targets.single()
+        assertTrue(gate.gate!!.reward > 0)
+        assertTrue(run.bullets.all { it.position < gate.depth + 1f })
+        assertEquals(100, build.damage)
+        advance(run, 7f)
+        assertTrue(build.damage in 101..300)
+        assertTrue(run.targets.isEmpty())
+        val collected = build.damage
+        advance(run, 2f)
+        assertEquals(collected, build.damage)
         assertEquals(0, run.kills)
     }
 
@@ -216,39 +363,33 @@ class DefenseRunTest {
     }
 
     @Test fun campaignHasEightDeterministicWavesWithASeededVariation() {
-        val first = defenseWaves(4)
+        val first = defenseWaves(4, DefenseStage.OUTPOST, 100)
         assertEquals(8, first.size)
-        assertEquals(first, defenseWaves(4))
-        assertTrue(first != defenseWaves(5))
-        assertTrue(first.first().enemies.any { it.enemy == DefenseEnemy.ELITE && it.second == 12 })
-        assertEquals(listOf(18, 24, 24, 30, 36, 42, 48, 48), first.map { wave ->
-            wave.enemies.count { it.enemy != DefenseEnemy.ELITE && it.enemy != DefenseEnemy.BOSS }
-        })
-        assertTrue(first.all { it.cards.map { card -> card.second } == listOf(3, 10) })
+        assertEquals(first, defenseWaves(4, DefenseStage.OUTPOST, 100))
+        assertTrue(first != defenseWaves(5, DefenseStage.OUTPOST, 100))
+        assertTrue(first != defenseWaves(4, DefenseStage.JUNCTION, 100))
+        assertTrue(first.all { it.gates.map { gate -> gate.second } == listOf(3, 10) })
         assertEquals(1, first.last().enemies.count { it.enemy == DefenseEnemy.BOSS })
-        assertEquals(listOf(0, 1, 1, 2, 2, 3, 3, 3), first.map { wave ->
-            wave.enemies.count { it.enemy == DefenseEnemy.SHOOTER }
-        })
-        assertEquals(listOf(2, 4, 6), first.mapIndexedNotNull { index, wave ->
-            (index + 1).takeIf { wave.cards.any { it.upgrade == DefenseUpgrade.LIGHTNING } }
-        })
+        assertEquals(0, first.last().enemies.single { it.enemy == DefenseEnemy.BOSS }.second)
     }
 
     @Test fun fullCampaignCanBeWonAcrossSeedsAndFrameRates() {
-        val priorities = listOf(DefenseUpgrade.DRONE, DefenseUpgrade.DAMAGE, DefenseUpgrade.LIGHTNING,
-            DefenseUpgrade.RATE, DefenseUpgrade.PIERCE, DefenseUpgrade.ARMOR, DefenseUpgrade.BURN,
-            DefenseUpgrade.REPAIR, DefenseUpgrade.PET)
-        for ((seed, fps) in listOf(1 to 30, 3 to 60, 7 to 120)) {
-            val run = DefenseRun(seed)
+        val priorities = listOf(DefenseUpgrade.DRONE, DefenseUpgrade.DAMAGE, DefenseUpgrade.PIERCE,
+            DefenseUpgrade.LIGHTNING, DefenseUpgrade.RATE, DefenseUpgrade.SHOCKWAVE, DefenseUpgrade.BURN,
+            DefenseUpgrade.REPAIR, DefenseUpgrade.ARMOR, DefenseUpgrade.INTERCEPT, DefenseUpgrade.ICE, DefenseUpgrade.PET)
+        for ((index, fixture) in listOf(1 to 30, 3 to 60, 7 to 120).withIndex()) {
+            val (seed, fps) = fixture
+            val run = DefenseRun(seed, DefenseStage.entries[index])
             for (frame in 0 until fps * (DEFENSE_SECONDS + 1)) {
                 if (run.phase == DefensePhase.CHOOSING) {
-                    assertTrue(run.choose(priorities.first { it in run.choices }))
+                    assertTrue(run.choose(run.choices.minBy { priorities.indexOf(it.upgrade) }))
                 }
                 if (run.phase != DefensePhase.RUNNING) break
                 val threatLane = run.bolts.firstOrNull { it.depth < 16f && abs(it.aimLane - run.lane) < .18f }?.aimLane
                 val target = run.targets.filter { it.combat.hp > 0 }.minByOrNull {
                     when {
-                        it.upgrade != null -> it.depth / 5f - 9f
+                        it.gate != null -> if (it.gate.reward == it.gate.kind.cap) 100f else
+                            it.depth / 4.5f + if (it.gate.kind == DefenseGate.DRONE && run.squad < 4) .0f else 3f
                         it.enemy == DefenseEnemy.BOSS -> 6f
                         else -> it.depth / it.enemy!!.speed
                     } + abs(it.x - run.lane) * 2f
@@ -259,13 +400,13 @@ class DefenseRunTest {
                     run.steer(target.x)
                 }
                 run.step(1f / fps)
-                if (run.wave <= 2) assertEquals(1, run.squad)
             }
-            assertEquals("seed $seed at $fps FPS, wave ${run.wave}, time ${run.seconds}, hearts ${run.hearts}",
+            assertEquals("seed $seed at $fps FPS, wave ${run.wave}, time ${run.seconds}, hearts ${run.hearts}, " +
+                "damage ${run.damage}, squad ${run.squad}, pierce ${run.pierce}, kills ${run.kills}, " +
+                "boss hp ${run.targets.firstOrNull { it.enemy == DefenseEnemy.BOSS }?.combat?.hp}",
                 DefensePhase.WON, run.phase)
             assertEquals(8, run.wavesCleared)
             assertTrue(run.seconds in 140..DEFENSE_SECONDS)
-            assertTrue(run.squad in 4..6)
         }
     }
 
