@@ -3,11 +3,12 @@ using UnityEngine;
 
 namespace NeonDash
 {
-    public sealed class DragonDefense : MonoBehaviour
+    public sealed partial class DragonDefense : MonoBehaviour
     {
         const float Width = 400;
         const float LaneScale = 167;
         const float FieldTop = 110;
+        static readonly Rect PauseBounds = new Rect(332, 15, 44, 29);
         static readonly Color Night = new Color32(19, 18, 41, 255);
         static readonly Color Back = new Color32(36, 31, 66, 255);
         static readonly Color Floor = new Color32(42, 36, 75, 255);
@@ -24,7 +25,7 @@ namespace NeonDash
         AudioSource audioSource;
         AudioClip hitSound, blastSound, armorSound;
         float scale, height, offsetX, offsetY, aim, flash;
-        bool started;
+        bool pressingPause;
         int lastBlasts, lastArmor, lastHearts;
 
         void Awake()
@@ -46,6 +47,7 @@ namespace NeonDash
             armor = Resources.Load<Texture2D>("Dragons/armor");
             core = Resources.Load<Texture2D>("Dragons/core");
             glow = MakeGlow();
+            LoadProgress();
         }
 
         void Update()
@@ -57,15 +59,27 @@ namespace NeonDash
             offsetY = Screen.height - safe.yMax;
             height = safe.height / scale;
             flash = Mathf.MoveTowards(flash, 0, Time.unscaledDeltaTime * 4);
-            if (!started || battle.Ended) return;
+            if (Input.GetKeyDown(KeyCode.Escape)) HandleBack();
+            if (page != ScreenPage.Battle || paused || battle.Choosing || battle.Ended) return;
 
-            if (Input.touchCount > 0) aim = AimAt(Input.GetTouch(0).position.x);
-            else if (Input.GetMouseButton(0)) aim = AimAt(Input.mousePosition.x);
+            if (Input.touchCount > 0)
+            {
+                Touch touch = Input.GetTouch(0);
+                if (touch.phase == TouchPhase.Began) pressingPause = IsPauseAt(touch.position);
+                if (!pressingPause) aim = AimAt(touch.position.x);
+            }
+            else if (Input.GetMouseButton(0))
+            {
+                if (Input.GetMouseButtonDown(0)) pressingPause = IsPauseAt(Input.mousePosition);
+                if (!pressingPause) aim = AimAt(Input.mousePosition.x);
+            }
             else if (Input.GetKey(KeyCode.LeftArrow) || Input.GetKey(KeyCode.A)) aim = -.86f;
             else if (Input.GetKey(KeyCode.RightArrow) || Input.GetKey(KeyCode.D)) aim = .86f;
+            else pressingPause = false;
 
             int previousKills = battle.Kills;
             battle.Step(Time.unscaledDeltaTime, aim);
+            if (battle.Ended) RecordResult();
             if (battle.CoreBlasts > lastBlasts)
             {
                 flash = 1;
@@ -80,6 +94,8 @@ namespace NeonDash
         }
 
         float AimAt(float x) => ((x - offsetX) / scale - Width * .5f) / LaneScale;
+        bool IsPauseAt(Vector2 position) => PauseBounds.Contains(new Vector2(
+            (position.x - offsetX) / scale, (Screen.height - offsetY - position.y) / scale));
         float FieldHeight => height - FieldTop - 79;
         float X(float lane) => 200 + lane * LaneScale;
         float Y(float progress) => FieldTop + progress * FieldHeight;
@@ -90,9 +106,13 @@ namespace NeonDash
             Fill(new Rect(0, 0, Screen.width, Screen.height), Night);
             GUI.matrix = Matrix4x4.TRS(new Vector3(offsetX, offsetY, 0), Quaternion.identity,
                 new Vector3(scale, scale, 1));
-            DrawField();
-            DrawHud();
-            if (!started || battle.Ended) DrawOverlay();
+            if (page == ScreenPage.Battle)
+            {
+                DrawField();
+                DrawHud();
+                DrawBattleOverlay();
+            }
+            else DrawMenu();
             GUI.matrix = Matrix4x4.identity;
         }
 
@@ -117,11 +137,18 @@ namespace NeonDash
             for (int i = 0; i < 16; i++)
                 Fill(new Rect(29 + i * 22, line + 6, 11, 2), Tint(Pink, .60f), 1);
 
-            foreach (Shot shot in battle.Shots)
-                Fill(new Rect(X(shot.X) - 2, Y(shot.Y) - 10, 4, 21), Ice, 2);
-            foreach (Dragon enemy in battle.Enemies) DrawDragon(enemy);
+            foreach (Strike attack in battle.Attacks) DrawStrike(attack, line);
+            foreach (Gate gate in battle.Gates) DrawGate(gate);
+            if (Event.current.type == EventType.Repaint)
+            {
+                foreach (Shot shot in battle.Shots)
+                    Fill(new Rect(X(shot.X) - 2, Y(shot.Y) - 10, 4, 21), shot.Remaining > 1 ? Gold : Ice, 2);
+                foreach (Dragon enemy in battle.Enemies)
+                    if (enemy.Hp > 0) DrawDragon(enemy);
+            }
             foreach (Effect effect in battle.Effects) DrawEffect(effect);
-            DrawTurret(X(battle.Player), line + 18);
+            for (int i = 0; i < battle.Drones; i++)
+                DrawTurret(X(battle.Muzzle(i)), line + 18 + (i % 2) * 4, battle.Drones == 1 ? 1 : .66f);
             if (flash > 0) Fill(field, Tint(Gold, flash * .12f), 22);
         }
 
@@ -129,13 +156,14 @@ namespace NeonDash
         {
             float x = X(enemy.X);
             float y = Y(enemy.Y);
-            bool small = enemy.Kind == DragonKind.Scout;
-            float size = small ? 57 : 87;
+            bool small = enemy.Kind == DragonKind.Scout || enemy.Kind == DragonKind.Runner;
+            float size = enemy.Kind == DragonKind.Boss ? 122 : enemy.Kind == DragonKind.Elite ? 82 : small ? 48 : 74;
             float bounce = Mathf.Abs(Mathf.Sin(battle.Time * (small ? 13 : 9) + enemy.X * 13)) *
                 (small ? 5 : 3);
             y -= bounce;
-            var sprite = enemy.Kind == DragonKind.Core ? core : enemy.Armor > 0 ? armor : scout;
-            if (enemy.Kind == DragonKind.Core)
+            var sprite = enemy.Kind == DragonKind.Core || enemy.Kind == DragonKind.Boss ? core :
+                enemy.Armor > 0 || enemy.Kind == DragonKind.Shooter ? armor : scout;
+            if (enemy.Kind == DragonKind.Core || enemy.Kind == DragonKind.Boss)
             {
                 float pulse = .34f + .17f * Mathf.Sin(battle.Time * 11);
                 Image(new Rect(x - 53, y - 42, 106, 96), glow, Tint(Gold, pulse));
@@ -145,15 +173,43 @@ namespace NeonDash
                 x += Mathf.Sin(enemy.HitFlash * 180) * 3;
                 y -= enemy.HitFlash * 30;
             }
-            Image(new Rect(x - size / 2, y - size * .58f, size, size), sprite, Color.white);
+            Color tint = enemy.Frozen > 0 ? new Color32(176, 227, 255, 255) :
+                enemy.Kind == DragonKind.Runner ? new Color32(255, 178, 145, 255) : Color.white;
+            Image(new Rect(x - size / 2, y - size * .58f, size, size), sprite, tint);
             if (!small)
             {
                 Color bar = enemy.Kind == DragonKind.Core ? Gold : enemy.Armor > 0 ? Ice : Pink;
-                float progress = enemy.Kind == DragonKind.Core ? enemy.Hp / 2f :
-                    enemy.Armor > 0 ? enemy.Armor / 3f : enemy.Hp / 4f;
-                Fill(new Rect(x - 21, y - 44, 42, 5), Night, 3);
-                Fill(new Rect(x - 20, y - 43, 40 * progress, 3), bar, 2);
+                float progress = enemy.Armor > 0 ? enemy.Armor / enemy.MaxArmor : enemy.Hp / enemy.MaxHp;
+                float width = enemy.Kind == DragonKind.Boss ? 98 : 42;
+                float top = y - size * .55f;
+                Fill(new Rect(x - width / 2, top, width, 5), Night, 3);
+                Fill(new Rect(x - width / 2 + 1, top + 1, (width - 2) * progress, 3), bar, 2);
+                if (enemy.Kind == DragonKind.Boss || enemy.Kind == DragonKind.Shooter)
+                    Label(new Rect(x - 44, top - 20, 88, 18), enemy.Kind == DragonKind.Boss ? "首领" : "远程",
+                        13, Pink, TextAnchor.MiddleCenter);
             }
+        }
+
+        void DrawGate(Gate gate)
+        {
+            float x = X(gate.X);
+            float y = Y(gate.Y);
+            float half = LaneScale * Battle.GateRadius;
+            Fill(new Rect(x - half - 4, y - 17, half * 2 + 8, 34), Tint(Ice, .24f), 9);
+            Fill(new Rect(x - half, y - 15, half * 2, 30), new Color32(37, 79, 124, 246), 7);
+            Label(new Rect(x - half, y - 14, half * 2, 19), gate.Kind == GateKind.Damage ? "伤害门" : "增援门",
+                12, White, TextAnchor.MiddleCenter);
+            Fill(new Rect(x - half + 5, y + 7, half * 2 - 10, 4), Tint(Ice, .32f), 2);
+            Fill(new Rect(x - half + 5, y + 7, (half * 2 - 10) * gate.Progress, 4), Ice, 2);
+        }
+
+        void DrawStrike(Strike attack, float defenseLine)
+        {
+            float x = X(attack.X);
+            float alpha = Mathf.Lerp(.20f, .65f, Mathf.Clamp01(1 - attack.Remaining));
+            Line(new Vector2(X(attack.FromX), Y(attack.Y)), new Vector2(x, defenseLine), Tint(Pink, alpha), 2);
+            float width = attack.Radius * LaneScale * 2;
+            Fill(new Rect(x - width / 2, defenseLine - 10, width, 21), Tint(Pink, alpha), 5);
         }
 
         void DrawEffect(Effect effect)
@@ -162,6 +218,28 @@ namespace NeonDash
             float y = Y(effect.Y);
             float progress = effect.Age / .8f;
             float alpha = 1 - progress;
+            if (effect.Kind == EffectKind.Gate)
+            {
+                string title = effect.Gate == GateKind.Damage ? "伤害" : "增援";
+                Label(new Rect(x - 67, y - 30 - progress * 20, 134, 26), $"{title} +{effect.Reward:0.00}",
+                    16, Tint(Ice, alpha), TextAnchor.MiddleCenter);
+                return;
+            }
+            if (effect.Kind == EffectKind.Lightning)
+            {
+                var start = new Vector2(x, y);
+                var end = new Vector2(X(effect.X2), Y(effect.Y2));
+                var bend = Vector2.Lerp(start, end, .52f) + new Vector2(5, -6);
+                Line(start, bend, Tint(Ice, alpha), 3);
+                Line(bend, end, Tint(White, alpha), 2);
+                return;
+            }
+            if (effect.Kind == EffectKind.Shockwave)
+            {
+                float radius = Mathf.Lerp(15, 68, progress);
+                Image(new Rect(x - radius, y - radius, 2 * radius, 2 * radius), glow, Tint(Ice, alpha * .85f));
+                return;
+            }
             if (effect.Kind == EffectKind.Blast)
             {
                 float growth = Mathf.Lerp(.18f, 1.15f, Mathf.Sqrt(progress));
@@ -196,66 +274,52 @@ namespace NeonDash
                     Tint(Ice, alpha), TextAnchor.MiddleCenter);
         }
 
-        void DrawTurret(float x, float y)
+        static void Line(Vector2 start, Vector2 end, Color color, float thickness)
         {
-            Image(new Rect(x - 40, y - 26, 80, 62), glow, Tint(Ice, .37f));
-            Fill(new Rect(x - 6, y - 26, 12, 22), Ice, 4);
-            Fill(new Rect(x - 23, y - 14, 46, 29), Night, 10);
-            Fill(new Rect(x - 20, y - 11, 40, 23), Ice, 8);
-            Fill(new Rect(x - 15, y - 5, 30, 10), new Color32(49, 59, 105, 255), 5);
-            Fill(new Rect(x - 9, y - 2, 18, 4), White, 2);
+            if (Event.current.type != EventType.Repaint) return;
+            Matrix4x4 before = GUI.matrix;
+            Vector2 delta = end - start;
+            GUIUtility.RotateAroundPivot(Mathf.Atan2(delta.y, delta.x) * Mathf.Rad2Deg, start);
+            Fill(new Rect(start.x, start.y - thickness / 2, delta.magnitude, thickness), color);
+            GUI.matrix = before;
         }
+
+        void DrawTurret(float x, float y, float size)
+        {
+            Image(TurretRect(x, y, size, -40, -26, 80, 62), glow, Tint(Ice, .37f));
+            Fill(TurretRect(x, y, size, -6, -26, 12, 22), Ice, 4);
+            Fill(TurretRect(x, y, size, -23, -14, 46, 29), Night, 10 * size);
+            Fill(TurretRect(x, y, size, -20, -11, 40, 23), Ice, 8 * size);
+            Fill(TurretRect(x, y, size, -15, -5, 30, 10), new Color32(49, 59, 105, 255), 5 * size);
+            Fill(TurretRect(x, y, size, -9, -2, 18, 4), White, 2 * size);
+        }
+
+        static Rect TurretRect(float x, float y, float scale, float left, float top, float width, float height) =>
+            new Rect(x + left * scale, y + top * scale, width * scale, height * scale);
 
         void DrawHud()
         {
-            Label(new Rect(23, 13, 230, 42), "奶龙守线", 34, White);
-            Label(new Rect(272, 16, 104, 39), $"00:{Mathf.CeilToInt(Battle.Duration - battle.Time):00}", 28,
-                battle.Time > 15 ? Pink : Gold, TextAnchor.MiddleRight);
-            for (int i = 0; i < 6; i++)
-                Fill(new Rect(24 + i * 19, 63, 14, 8), i < battle.Hearts ? Pink : Grid, 4);
-            Label(new Rect(234, 52, 141, 25), $"击破 {battle.Kills:00}", 17, Muted, TextAnchor.MiddleRight);
+            string stage = StageDefinition.All[currentStage].Name;
+            Label(new Rect(23, 12, 217, 36), stage, 27, White);
+            int seconds = Mathf.CeilToInt(Battle.Duration - battle.Time);
+            Label(new Rect(248, 15, 76, 30), $"{seconds / 60:00}:{seconds % 60:00}", 23,
+                seconds <= 20 ? Pink : Gold, TextAnchor.MiddleRight);
+            DrawPauseButton(PauseBounds);
+            for (int i = 0; i < battle.MaxHearts; i++)
+                Fill(new Rect(24 + i * 15, 60, 11, 7), i < battle.Hearts ? Pink : Grid, 4);
+            Label(new Rect(208, 50, 169, 25),
+                $"第 {battle.Wave}/{Battle.WaveCount} 波   击破 {battle.Kills}", 15, Muted, TextAnchor.MiddleRight);
             Fill(new Rect(23, 85, 354, 5), Grid, 3);
-            if (battle.Time > 0)
-                Fill(new Rect(23, 85, 354 * battle.Time / Battle.Duration, 5), Gold, 3);
-            if (started && !battle.Ended)
+            if (battle.WaveProgress > 0)
+                Fill(new Rect(23, 85, 354 * battle.WaveProgress, 5), Gold, 3);
+            if (!battle.Ended)
             {
-                string hint = battle.Time < 2.9f ? "左右拖动 · 自动射击" :
-                    battle.Time < 5.7f ? "瞄准发亮的爆裂奶龙" :
-                    battle.Time < 8.25f ? "换到左侧 · 打碎装甲" :
-                    battle.Time < 11f ? "换到右侧 · 再炸一队" : "";
+                string hint = currentStage == 0 && battle.Time < 3 ? "左右拖动 · 自动射击" :
+                    currentStage == 0 && battle.Time < 5 ? "瞄准发亮的爆裂奶龙" :
+                    currentStage == 0 && battle.Time < 10 ? "射击蓝门 · 充能领强化" :
+                    $"火力 {battle.Damage:0.00}   攻速 {battle.FireRate:0.0}   炮台 {battle.Drones}";
                 Label(new Rect(12, height - 52, 376, 34), hint, 16, Muted, TextAnchor.MiddleCenter);
             }
-        }
-
-        void DrawOverlay()
-        {
-            Fill(new Rect(0, 101, Width, height - 101), Tint(Night, .75f));
-            float y = height * .5f - 142;
-            Fill(new Rect(22, y, 356, 309), Night, 24);
-            Fill(new Rect(23, y + 1, 354, 306), Back, 23);
-            for (int i = 0; i < 3; i++)
-            {
-                float x = 53 + i * 98;
-                Image(new Rect(x - 7, y + 18, 104, 98), glow, Tint(i == 1 ? Ice : Gold, .28f));
-                Image(new Rect(x, y + 14 + (i == 1 ? 3 : 9), 97, 97), i == 0 ? scout : i == 1 ? armor : core,
-                    Color.white);
-            }
-            string title = !started ? "守住二十秒" : battle.Hearts > 0 ? "防线守住了" : "防线失守";
-            Label(new Rect(35, y + 117, 330, 48), title, 34, White, TextAnchor.MiddleCenter);
-            string info = !started ? "击破爆裂奶龙，引爆附近怪群" :
-                $"击破 {battle.Kills} · 最大连爆 {battle.LargestBlast}";
-            Label(new Rect(34, y + 173, 332, 33), info, 16, Muted, TextAnchor.MiddleCenter);
-            var button = new Rect(49, y + 230, 302, 52);
-            Fill(button, Gold, 13);
-            if (GUI.Button(button, GUIContent.none, GUIStyle.none))
-            {
-                battle.Reset();
-                aim = flash = 0;
-                lastBlasts = lastArmor = 0;
-                lastHearts = battle.Hearts;
-                started = true;
-            }
-            Label(button, started ? "再来一局" : "开始守线", 23, Night, TextAnchor.MiddleCenter);
         }
 
         void Label(Rect rect, string text, int size, Color color, TextAnchor anchor = TextAnchor.MiddleLeft)
