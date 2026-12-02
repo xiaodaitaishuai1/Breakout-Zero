@@ -1,21 +1,17 @@
-# 零号突围
+# 奶龙守线
 
-一款 Android 竖屏守线射击肉鸽。首页点「开始守线」选关，通关解锁下一关。每局从一台机器人开始，挡住八波敌袭。
+Unity 6.0.30f1 LTS 的竖屏守线样片。一局最多 20 秒，按住或左右拖动来瞄准，炮台自动射击。电脑可用鼠标、方向键或 A/D 操作。
 
-## 玩法
+- 普通奶龙蹦跳推进。
+- 装甲奶龙的蓝色护甲碎裂后露出本体，破甲有独立音效。
+- 爆裂奶龙带发光核心，击破会炸到附近的怪，结算显示本局最大连爆。
 
-- 选关时可将怪物数量调到 100%–1000%，默认 200%。左右拖动编队，子弹可飞到战场上沿。穿透等级决定每颗子弹能越过几只敌人。远程敌人的红色预警标出攻击落点，横移可以躲开。
-- 敌人越过防线会消耗爱心，怪物随波次增加血量。前七波各结束时可自选一项随机强化，击破精英或小首领也会掉落强化宝箱。最终首领在 2:20 登场，须在 3:00 前击败。暂停和选择强化时冻结倒计时。
-- 第一波蓝门每受 1 点伤害增加 0.10 收益，后续波次的蓝门需要更多伤害才打满。蓝门打满立即发放奖励，未打满则到防线时发放已累积的奖励。机器人奖励累计满 1 台才加入编队。
-- 首页的「经典关卡」可进入原有的五关数字门玩法。
+## 打开与打包
 
-游戏可离线游玩，支持 Android 7.0 或更新版本。
+用 Unity 打开仓库根目录，打开 Assets/Battle.unity 后点击 Play。手机界面可在 Game 面板切到 9:16 查看。
 
-## 构建
+选择 Neon Dash > Build Android Test APK 生成 Builds/DragonDefense.apk。测试包使用独立包名 com.mobcoding.zerobreakout.prototype，目标架构为 ARM64。批处理入口为 NeonDash.PrototypeBuild.Android。
 
-使用 JDK 17 和 Android SDK 36。在 Android Studio 中打开仓库根目录，或在 Windows 终端运行以下命令。
+怪物贴图位于 Assets/Resources/Dragons。可使用 Pillow 运行 Checks/draw-dragons.py 重新生成。
 
-```powershell
-.\gradlew.bat :app:testDebugUnitTest :app:assembleDebug
-adb install -r app\build\outputs\apk\debug\app-debug.apk
-```
+当前机器如果还没有激活 Unity，先在 PowerShell 运行 `& 'E:/Unity/.tools/unity.exe' auth login` 并完成浏览器登录。符合 Unity Personal 条件时，可在阅读并接受其条款后运行 `& 'E:/Unity/.tools/unity.exe' license activate --personal --accept-eula`。

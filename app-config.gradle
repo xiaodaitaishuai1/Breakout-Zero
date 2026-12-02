@@ -1,6 +1,0 @@
-ext {
-    STORE_PATH = "../zero.jks"
-    STORE_PASSWORD = "zerozero"
-    KEY_ALIAS = "zero"
-    KEY_PASSWORD = "zerozero"
-}
